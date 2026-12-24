@@ -24,7 +24,7 @@ class GitHub:
         self.calls = 0
 
     # -- low level -------------------------------------------------------
-    def request(self, method, path, body=None, accept="application/vnd.github+json", retries=3):
+    def request(self, method, path, body=None, accept="application/vnd.github+json", retries=3, raw=False):
         url = path if path.startswith("http") else self.api + path
         data = json.dumps(body).encode() if body is not None else None
         headers = {
@@ -41,9 +41,16 @@ class GitHub:
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     self.calls += 1
-                    raw = r.read().decode("utf-8", "replace")
+                    payload = r.read().decode("utf-8", "replace")
                     self._respect_limits(r.headers)
-                    return json.loads(raw) if raw.strip() else {}
+                    if raw:
+                        return payload
+                    if not payload.strip():
+                        return {}
+                    try:
+                        return json.loads(payload)
+                    except ValueError:
+                        return {"_raw": payload}
             except urllib.error.HTTPError as e:
                 self.calls += 1
                 raw = e.read().decode("utf-8", "replace")
@@ -113,7 +120,7 @@ class GitHub:
         try:
             return self.request(
                 "GET", f"/repos/{full_name}/contents/{urllib.parse.quote(path)}{q}",
-                accept="application/vnd.github.raw",
+                accept="application/vnd.github.raw", raw=True,
             )
         except GitHubError as e:
             if e.status == 404:

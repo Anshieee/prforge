@@ -191,7 +191,7 @@ def upsert_repo(conn, row):
         conn.execute(f"INSERT INTO repos ({cols}) VALUES ({marks})", list(row.values()))
 
 
-def refresh(gh, days=30, limit=None, workers=4, log=print, budget=260):
+def refresh(gh, days=30, limit=None, workers=8, log=print, budget=260):
     """Rebuild the pool. Adds new repos, re-checks known ones, drops the dead.
 
     budget: how many per-repo health searches the second source may spend.
@@ -202,7 +202,9 @@ def refresh(gh, days=30, limit=None, workers=4, log=print, budget=260):
 
     with db.connect() as conn:
         known = {r["full_name"]: dict(r) for r in conn.execute("SELECT * FROM repos")}
-        blocked = {r["full_name"] for r in conn.execute("SELECT full_name FROM repos WHERE status='dropped'")}
+        # only policy/structure drops are permanent; transient errors get another look
+        blocked = {r["full_name"] for r in conn.execute(
+            "SELECT full_name FROM repos WHERE status='dropped' AND drop_reason NOT LIKE 'error:%'")}
 
     already_open = set()
     try:
