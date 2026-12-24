@@ -79,13 +79,21 @@ def is_claimed(gh, full_name, number):
 
 
 def candidates(gh, full_name, limit=25):
-    """Open issues that pass local filters, best first."""
+    """Open issues that pass local filters, best first.
+
+    The REST issues API ANDs comma-separated labels, so asking for five labels
+    returns almost nothing. Fetch once and filter labels locally instead.
+    """
     try:
-        issues = gh.issues(full_name, labels=GOOD_LABELS, max_pages=1)
+        issues = gh.issues(full_name, labels=None, max_pages=2)
     except GitHubError:
         return []
+    wanted = {l.lower() for l in GOOD_LABELS}
     out = []
     for issue in issues:
+        names = [n.lower() for n in _label_names(issue)]
+        if not any(n in wanted for n in names):
+            continue
         ok, reason = prefilter(issue)
         if not ok:
             continue

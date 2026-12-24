@@ -14,10 +14,29 @@ from .github import GitHubError
 
 OUTSIDE_ASSOC = {"CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE"}
 
+# A PR from a bot is not evidence that a project welcomes outside humans.
+BOT_LOGINS = {
+    "dependabot", "dependabot-preview", "renovate", "renovate-bot", "github-actions",
+    "pre-commit-ci", "codecov", "mergify", "allcontributors", "snyk-bot", "greenkeeper",
+    "depfu", "imgbot", "lgtm-com", "restyled-io", "whitesource-bolt", "step-security-bot",
+    "pyup-bot", "mend-bolt-for-github", "dependabot[bot]", "renovate[bot]",
+}
+
+
+def is_bot(item):
+    user = item.get("user") or {}
+    login = (user.get("login") or "").lower()
+    if user.get("type") == "Bot":
+        return True
+    if login.endswith("[bot]") or login.endswith("-bot") or login.endswith("_bot"):
+        return True
+    return login in BOT_LOGINS
+
 
 def supported_languages():
     return verify.supported_languages()
 ISSUE_LABELS = ["good first issue", "documentation", "help wanted", "bug", "beginner"]
+GOOD_LABEL_SET = {"good first issue", "documentation", "help wanted", "bug", "beginner", "easy", "docs"}
 POOL_POLICY_PATHS = ["CONTRIBUTING.md", ".github/CONTRIBUTING.md", "README.md",
                      "AI_POLICY.md", ".github/AI_POLICY.md"]
 
@@ -40,6 +59,8 @@ def _aggregate(items):
         if "/repos/" not in repo_url:
             continue
         name = repo_url.split("/repos/", 1)[1]
+        if is_bot(it):
+            continue
         row = agg.setdefault(name, {"outside": 0, "total": 0})
         row["total"] += 1
         if it.get("author_association") in OUTSIDE_ASSOC:
@@ -94,9 +115,10 @@ def verify_health(gh, full_name, days=30, sleep=2.1, log=print):
                                  per_page=100, max_pages=1)
     except GitHubError:
         return {"outside": 0, "total": 0}
-    outside = sum(1 for it in items if it.get("author_association") in OUTSIDE_ASSOC)
+    humans = [it for it in items if not is_bot(it)]
+    outside = sum(1 for it in humans if it.get("author_association") in OUTSIDE_ASSOC)
     gh._sleep(sleep)
-    return {"outside": outside, "total": len(items)}
+    return {"outside": outside, "total": len(humans)}
 
 
 def _score(outside, total, good_issues, has_ci, stars):
@@ -155,10 +177,12 @@ def assess(gh, full_name, counts):
         has_ci = 0
 
     try:
-        issues = gh.issues(full_name, labels=ISSUE_LABELS, max_pages=1)
+        issues = gh.issues(full_name, labels=None, max_pages=1)
     except GitHubError:
         issues = []
-    good = [i for i in issues if "pull_request" not in i and not i.get("assignees")]
+    good = [i for i in issues
+            if "pull_request" not in i and not i.get("assignees")
+            and any((l.get("name") or "").lower() in GOOD_LABEL_SET for l in i.get("labels", []))]
     outside, total = counts["outside"], counts["total"]
     return {
         "full_name": full_name,

@@ -73,3 +73,21 @@ class PickTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabelAndingTests(unittest.TestCase):
+    """The REST issues API ANDs labels; prforge must not depend on that."""
+
+    def test_issue_with_one_wanted_label_is_kept(self):
+        gh = FakeGH(repo_issues=[
+            {"number": 5, "title": "docs wrong", "body": "x" * 200, "labels": [{"name": "documentation"}]},
+            {"number": 6, "title": "chat", "body": "x" * 200, "labels": [{"name": "question"}]},
+        ])
+        got = issues.candidates(gh, "o/r")
+        self.assertEqual([g["number"] for g in got], [5])
+
+    def test_issue_with_no_wanted_label_is_skipped(self):
+        gh = FakeGH(repo_issues=[
+            {"number": 7, "title": "hi", "body": "x" * 200, "labels": [{"name": "question"}]},
+        ])
+        self.assertEqual(issues.candidates(gh, "o/r"), [])
