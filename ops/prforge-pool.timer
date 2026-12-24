@@ -1,0 +1,11 @@
+[Unit]
+Description=prforge pool refresh daily
+
+[Timer]
+OnCalendar=*-*-* 20:30:00 UTC
+RandomizedDelaySec=900
+Persistent=true
+Unit=prforge-pool.service
+
+[Install]
+WantedBy=timers.target

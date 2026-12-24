@@ -1,0 +1,10 @@
+[Unit]
+Description=prforge analytics refresh
+
+[Timer]
+OnCalendar=*:5/15
+Persistent=true
+Unit=prforge-analytics.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=prforge PR monitor
+
+[Timer]
+OnCalendar=*:0/30
+Persistent=true
+Unit=prforge-monitor.service
+
+[Install]
+WantedBy=timers.target

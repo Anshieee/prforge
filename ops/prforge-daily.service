@@ -1,0 +1,18 @@
+[Unit]
+Description=prforge daily PR run (target 50, one PR per repo, gate before every PR)
+After=network-online.target prforge-pool.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/prforge
+Environment=PRFORGE_ROOT=/home/ubuntu/prforge
+ExecStart=/usr/bin/python3 -m prforge.cli daily
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=4G
+CPUQuota=200%
+StandardOutput=append:/home/ubuntu/prforge/data/logs/daily.log
+StandardError=append:/home/ubuntu/prforge/data/logs/daily.log
+TimeoutStartSec=36000

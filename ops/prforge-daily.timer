@@ -1,0 +1,11 @@
+[Unit]
+Description=prforge daily PR run
+
+[Timer]
+OnCalendar=*-*-* 21:30:00 UTC
+RandomizedDelaySec=600
+Persistent=true
+Unit=prforge-daily.service
+
+[Install]
+WantedBy=timers.target

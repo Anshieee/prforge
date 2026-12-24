@@ -1,0 +1,18 @@
+[Unit]
+Description=prforge PR monitor (merges, closes, reviews, CI, auto-fix)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/prforge
+Environment=PRFORGE_ROOT=/home/ubuntu/prforge
+ExecStart=/usr/bin/python3 -m prforge.cli monitor
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=3G
+CPUQuota=150%
+StandardOutput=append:/home/ubuntu/prforge/data/logs/monitor.log
+StandardError=append:/home/ubuntu/prforge/data/logs/monitor.log
+TimeoutStartSec=3600

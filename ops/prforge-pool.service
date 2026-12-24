@@ -1,0 +1,18 @@
+[Unit]
+Description=prforge pool refresh (repos that actually merge outside PRs)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/prforge
+Environment=PRFORGE_ROOT=/home/ubuntu/prforge
+ExecStart=/usr/bin/python3 -m prforge.cli pool-refresh --days 10
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=3G
+CPUQuota=150%
+StandardOutput=append:/home/ubuntu/prforge/data/logs/pool.log
+StandardError=append:/home/ubuntu/prforge/data/logs/pool.log
+TimeoutStartSec=7200

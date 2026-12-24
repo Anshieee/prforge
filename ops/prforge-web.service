@@ -1,0 +1,16 @@
+[Unit]
+Description=prforge analytics page (Tailscale only)
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/prforge
+Environment=PRFORGE_ROOT=/home/ubuntu/prforge
+ExecStart=/usr/bin/python3 -m prforge.cli serve --host 100.100.89.90 --port 4444
+Restart=always
+RestartSec=5
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

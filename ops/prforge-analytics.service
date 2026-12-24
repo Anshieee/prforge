@@ -1,0 +1,13 @@
+[Unit]
+Description=prforge analytics page + weekly digest
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/prforge
+Environment=PRFORGE_ROOT=/home/ubuntu/prforge
+ExecStart=/bin/sh -c '/usr/bin/python3 -m prforge.cli analytics && /usr/bin/python3 -m prforge.cli digest --no-notify'
+Nice=15
+MemoryMax=1G
+StandardOutput=append:/home/ubuntu/prforge/data/logs/analytics.log
+StandardError=append:/home/ubuntu/prforge/data/logs/analytics.log
