@@ -31,7 +31,15 @@ def _read(path, limit=20000):
         return ""
 
 
-def relevant_files(root, issue, max_files=6):
+def _head(path, limit=16000):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except OSError:
+        return ""
+
+
+def relevant_files(root, issue, max_files=5):
     """Files likely to matter: paths named in the issue, then identifier hits."""
     files = gitutil.tree_files(root)
     chosen = []
@@ -43,21 +51,16 @@ def relevant_files(root, issue, max_files=6):
                 if f not in chosen:
                     chosen.append(f)
     if len(chosen) < max_files:
-        words = [w for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]{4,}", text)][:12]
+        words = [w for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]{4,}", text)][:8]
+        code = [f for f in files if f.endswith((".py", ".js", ".ts", ".tsx", ".jsx"))][:1200]
         for w in words:
-            for f in files:
-                if f in chosen or not f.endswith((".py", ".js", ".ts", ".tsx", ".jsx")):
+            for f in code:
+                if f in chosen:
                     continue
-                p = os.path.join(root, f)
-                try:
-                    if os.path.getsize(p) > 400000:
-                        continue
-                except OSError:
-                    continue
-                if w in _read(p, 400000):
+                if w in _head(os.path.join(root, f), 16000):
                     chosen.append(f)
-                if len(chosen) >= max_files:
-                    break
+                    if len(chosen) >= max_files:
+                        break
             if len(chosen) >= max_files:
                 break
     return chosen[:max_files]
@@ -70,7 +73,7 @@ def build_prompt(root, issue, files):
     tree = gitutil.tree_files(root, 300)
     parts += ["Repository files (truncated):", "\n".join(tree), ""]
     for f in files:
-        parts += [f"--- {f} ---", _read(os.path.join(root, f), 16000), ""]
+        parts += [f"--- {f} ---", _read(os.path.join(root, f), 12000), ""]
     parts += ["Produce the unified diff now."]
     return "\n".join(parts)
 
