@@ -9,10 +9,14 @@ import math
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import config, db, policy
+from . import config, db, policy, verify
 from .github import GitHubError
 
 OUTSIDE_ASSOC = {"CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE"}
+
+
+def supported_languages():
+    return verify.supported_languages()
 ISSUE_LABELS = ["good first issue", "documentation", "help wanted", "bug", "beginner"]
 POOL_POLICY_PATHS = ["CONTRIBUTING.md", ".github/CONTRIBUTING.md", "README.md",
                      "AI_POLICY.md", ".github/AI_POLICY.md"]
@@ -121,7 +125,7 @@ def assess(gh, full_name, counts):
     if owner.lower() == config.GITHUB_LOGIN.lower():
         return {"full_name": full_name, "status": "dropped", "drop_reason": "own_repo"}
     language = meta.get("language") or ""
-    if language not in config.SUPPORTED_LANGUAGES:
+    if language not in supported_languages():
         return {"full_name": full_name, "status": "dropped", "drop_reason": f"language:{language or 'none'}"}
     stars = meta.get("stargazers_count", 0)
     if stars is not None and stars < 30:

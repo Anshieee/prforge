@@ -61,5 +61,8 @@ repo so the pool can learn from them.
 - One repo failing never stops the run (`daily.py` catches per attempt).
 - `ModelUnavailable` (plan lapsed, auth, quota) stops the run and marks it
   `blocked` with the reason, which surfaces on the page and in the digest.
-- Clones live in `data/clones/<run>-<repo>` and are removed after each attempt.
+- Each candidate works in `work/candidates/<run>-<owner>__<repo>` (clone, venv,
+  node_modules, Go/Rust caches) and the directory is removed in a `finally`
+  block whether the candidate opened or dropped. Peak size is logged above 200 MB.
+- `data/clones` is only used by the monitor for follow-up commits on an open PR.
 - Nothing on the host outside `~/prforge` is written.

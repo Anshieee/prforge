@@ -22,6 +22,105 @@ def today():
     return dt.date.today().isoformat()
 
 
+def _workdir(run_id, full_name):
+    return os.path.join(config.WORK, "candidates", f"{run_id}-{full_name.replace('/', '__')}")
+
+
+def _dir_size(path):
+    total = 0
+    for base, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(base, f))
+            except OSError:
+                pass
+    return total
+
+
+def _try_repo(conn, run_id, repo_row, gh, model, dry_run, log):
+    """One candidate, start to finish. Returns (outcome, (stage, detail)).
+    The work directory is always removed before returning."""
+    name = repo_row["full_name"]
+    workdir = _workdir(run_id, name)
+    issue = None
+    try:
+        # 1. fresh policy check: rules change, so trust nothing older than today
+        pol = policy.analyze(policy.fetch_texts(gh, name))
+        if pol.ai != "ok":
+            conn.execute("UPDATE repos SET status='dropped', drop_reason=? WHERE full_name=?",
+                         (f"ai_policy:{pol.ai}", name))
+            return "dropped", ("policy", f"ai_policy:{pol.ai}")
+        if pol.needs_permission:
+            conn.execute("UPDATE repos SET status='dropped', drop_reason='claim_required' WHERE full_name=?",
+                         (name,))
+            return "dropped", ("policy", "claim_required")
+
+        # 2. an issue with no linked PR and no competing claim
+        issue = issue_mod.pick(gh, name)
+        if not issue:
+            return "dropped", ("issue", "no_free_issue")
+
+        # 3. clone, then prove the baseline suite is green before touching anything
+        root = os.path.join(workdir, "repo")
+        gitutil.clone(name, root)
+        spec = verify.detect(root)
+        if not spec:
+            return "dropped", ("tests", "no_test_runner_detected")
+        baseline = verify.verify(root, spec, workdir=workdir)
+        if not baseline["ok"]:
+            return "dropped", ("tests", baseline["reason"])
+
+        if dry_run:
+            return "dropped", ("model", "dry_run: gate passed up to the model")
+
+        # 4. patch
+        patch, info = fixgen.generate(model, root, issue)
+        if not patch:
+            return "dropped", ("model", info.get("reason", "no_patch"))
+        applied, err = gitutil.apply_patch(root, patch)
+        if not applied:
+            patch, info2 = fixgen.generate(model, root, issue, files=info.get("files"),
+                                           feedback=f"git apply failed: {err}")
+            if not patch:
+                return "dropped", ("patch", f"apply_failed:{err[:160]}")
+            info = info2
+            applied, err = gitutil.apply_patch(root, patch)
+            if not applied:
+                return "dropped", ("patch", f"apply_failed:{err[:160]}")
+
+        # 5. the patched tree must pass the same suite
+        code, out = verify.run(root, spec, workdir=workdir)
+        summary = verify.summarize(out)
+        if code != 0:
+            return "dropped", ("tests", f"patched_tests_failed:{code}")
+        test_summary = (f"`{' '.join(spec['test'])}` on the patched tree: "
+                        f"{summary['passed']} passed, {summary['failed']} failed "
+                        f"(baseline {baseline['summary'].get('passed')} passed)")
+
+        # 6. publish
+        result = publish.publish(gh, repo_row, issue, patch, info, test_summary, workdir,
+                                 model_id=config.MODEL_ID)
+        conn.execute(
+            "INSERT INTO prs (repo, number, url, issue_number, branch, title, state, created_at,"
+            " last_checked_at) VALUES (?,?,?,?,?,?,'open',?,?)",
+            (name, result["pr_number"], result["pr_url"], issue["number"], result["branch"],
+             issue["title"], db.now(), db.now()))
+        conn.execute("UPDATE repos SET prs_opened=prs_opened+1, last_used_at=? WHERE full_name=?",
+                     (db.now(), name))
+        result["issue_number"] = issue["number"]
+        result["test_summary"] = test_summary
+        return "opened", ("opened", result)
+    except ModelUnavailable as e:
+        return "blocked", ("model", str(e)[:200])
+    except Exception as e:  # noqa: BLE001 - one repo must never stop the run
+        return "dropped", ("error", f"{type(e).__name__}: {e}"[:200])
+    finally:
+        size = _dir_size(workdir) if os.path.isdir(workdir) else 0
+        gitutil.cleanup(workdir)
+        if size > 200 * 1024 * 1024:
+            log(f"workdir for {name} peaked at {size // (1024 * 1024)} MB and was removed")
+
+
 def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None, model=None, db_path=None):
     config.ensure_dirs()
     target = target or config.DAILY_TARGET
@@ -29,6 +128,12 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
     model = model or Model()
     started = time.time()
     deadline = started + budget_minutes * 60
+
+    # no stale build output from a previous crash may survive into this run
+    stale = os.path.join(config.WORK, "candidates")
+    if os.path.isdir(stale):
+        for entry in os.listdir(stale):
+            gitutil.cleanup(os.path.join(stale, entry))
 
     ok, reason = (True, "dry_run") if dry_run else model.available()
     with db.connect(db_path) as conn:
@@ -57,116 +162,26 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
             if name in used_today or not pool.cooldown_ok(repo_row):
                 continue
             attempt_started = time.time()
-            issue = None
-            try:
-                # 1. fresh policy check: rules change, so trust nothing older than today
-                texts = policy.fetch_texts(gh, name)
-                pol = policy.analyze(texts)
-                if pol.ai != "ok":
-                    _attempt(conn, run_id, name, None, "policy", "dropped", f"ai_policy:{pol.ai}")
-                    conn.execute("UPDATE repos SET status='dropped', drop_reason=? WHERE full_name=?",
-                                 (f"ai_policy:{pol.ai}", name))
-                    dropped += 1
-                    continue
-                if pol.needs_permission:
-                    _attempt(conn, run_id, name, None, "policy", "dropped", "claim_required")
-                    conn.execute("UPDATE repos SET status='dropped', drop_reason='claim_required' WHERE full_name=?",
-                                 (name,))
-                    dropped += 1
-                    continue
-                # 2. an issue with no linked PR and no competing claim
-                issue = issue_mod.pick(gh, name)
-                if not issue:
-                    _attempt(conn, run_id, name, None, "issue", "dropped", "no_free_issue")
-                    dropped += 1
-                    continue
-                # 3. clone and check the baseline suite is green
-                workdir = os.path.join(config.DATA, "clones", f"{run_id}-{name.replace('/', '__')}")
-                root = os.path.join(workdir, "repo")
-                gitutil.clone(name, root)
-                spec = verify.detect(root)
-                if not spec:
-                    _attempt(conn, run_id, name, issue["number"], "tests", "dropped", "no_test_runner_detected")
-                    dropped += 1
-                    gitutil.cleanup(workdir)
-                    continue
-                baseline = verify.verify(root, spec)
-                if not baseline["ok"]:
-                    _attempt(conn, run_id, name, issue["number"], "tests", "dropped", baseline["reason"],
-                             test_summary=str(baseline.get("summary"))[:200])
-                    dropped += 1
-                    gitutil.cleanup(workdir)
-                    continue
-                # 4. patch
-                if dry_run:
-                    _attempt(conn, run_id, name, issue["number"], "model", "dropped", "dry_run",
-                             test_summary=f"baseline {baseline['summary'].get('passed')} passed")
-                    dropped += 1
-                    gitutil.cleanup(workdir)
-                    continue
-                patch, info = fixgen.generate(model, root, issue)
-                if not patch:
-                    _attempt(conn, run_id, name, issue["number"], "model", "dropped", info.get("reason", "no_patch"))
-                    dropped += 1
-                    gitutil.cleanup(workdir)
-                    continue
-                applied, err = gitutil.apply_patch(root, patch)
-                if not applied:
-                    patch, info2 = fixgen.generate(model, root, issue, files=info.get("files"),
-                                                   feedback=f"git apply failed: {err}")
-                    if not patch:
-                        _attempt(conn, run_id, name, issue["number"], "patch", "dropped",
-                                 f"apply_failed:{err[:200]}")
-                        dropped += 1
-                        gitutil.cleanup(workdir)
-                        continue
-                    info = info2
-                    applied, err = gitutil.apply_patch(root, patch)
-                    if not applied:
-                        _attempt(conn, run_id, name, issue["number"], "patch", "dropped", f"apply_failed:{err[:200]}")
-                        dropped += 1
-                        gitutil.cleanup(workdir)
-                        continue
-                # 5. the patched tree must pass the same suite
-                code, out = verify.run(root, spec)
-                summary = verify.summarize(out)
-                if code != 0:
-                    _attempt(conn, run_id, name, issue["number"], "tests", "dropped",
-                             f"patched_tests_failed:{code}", test_summary=str(summary)[:300])
-                    dropped += 1
-                    gitutil.cleanup(workdir)
-                    continue
-                test_summary = (f"`{' '.join(spec['test'])}` on the patched tree: "
-                                f"{summary['passed']} passed, {summary['failed']} failed "
-                                f"(baseline {baseline['summary'].get('passed')} passed)")
-                # 6. publish
-                result = publish.publish(gh, repo_row, issue, patch, info, test_summary,
-                                         workdir, model_id=config.MODEL_ID)
-                conn.execute(
-                    "INSERT INTO prs (repo, number, url, issue_number, branch, title, state, created_at,"
-                    " last_checked_at) VALUES (?,?,?,?,?,?,'open',?,?)",
-                    (name, result["pr_number"], result["pr_url"], issue["number"], result["branch"],
-                     issue["title"], db.now(), db.now()))
-                conn.execute("UPDATE repos SET prs_opened=prs_opened+1, last_used_at=? WHERE full_name=?",
-                             (db.now(), name))
-                _attempt(conn, run_id, name, issue["number"], "opened", "opened", "pr_opened",
-                         model=config.MODEL_ID, branch=result["branch"], pr_number=result["pr_number"],
-                         pr_url=result["pr_url"], test_summary=test_summary,
+            outcome, (stage, payload) = _try_repo(conn, run_id, repo_row, gh, model, dry_run, log)
+            if outcome == "opened":
+                _attempt(conn, run_id, name, payload.get("issue_number"), "opened", "opened", "pr_opened",
+                         model=config.MODEL_ID, branch=payload["branch"],
+                         pr_number=payload["pr_number"], pr_url=payload["pr_url"],
+                         test_summary=payload.get("test_summary"),
                          duration_s=round(time.time() - attempt_started, 1))
                 used_today.add(name)
                 opened += 1
-                log(f"opened {opened}/{target}: {name} #{issue['number']} -> {result['pr_url']}")
-                gitutil.cleanup(workdir)
-            except ModelUnavailable as e:
-                _attempt(conn, run_id, name, (issue or {}).get("number"), "model", "error", str(e)[:200])
-                conn.execute("UPDATE runs SET status='blocked', note=? WHERE id=?", (f"model unavailable: {e}", run_id))
-                log(f"BLOCKED mid-run: {e}")
+                log(f"opened {opened}/{target}: {name} -> {payload['pr_url']}")
+            elif outcome == "blocked":
+                _attempt(conn, run_id, name, None, stage, "error", payload)
+                conn.execute("UPDATE runs SET status='blocked', note=? WHERE id=?",
+                             (f"model unavailable: {payload}", run_id))
+                log(f"BLOCKED mid-run: {payload}")
                 break
-            except (GitHubError, gitutil.GitError, Exception) as e:  # noqa: BLE001 - one repo must not stop the run
-                _attempt(conn, run_id, name, (issue or {}).get("number"), "error", "error",
-                         f"{type(e).__name__}: {e}"[:300])
+            else:
+                _attempt(conn, run_id, name, None, stage, "dropped", payload,
+                         duration_s=round(time.time() - attempt_started, 1))
                 dropped += 1
-                continue
 
         status = "ok" if opened >= target else ("partial" if opened else "empty")
         conn.execute("UPDATE runs SET finished_at=?, opened=?, dropped=?, status=? WHERE id=?",

@@ -32,6 +32,27 @@ A candidate becomes a PR only if every step passes:
 Every failure is recorded with its stage and reason, so the drop rate and the
 reasons are visible on the page rather than hidden.
 
+## Languages and toolchains
+
+A repo only enters the pool if its test runner actually exists on the host -
+`verify.supported_languages()` is the single source of truth, so installing a
+toolchain widens the pool on the next refresh with no code change.
+
+- Python and JavaScript/TypeScript: always.
+- Go: when `go` is on the box (`go test ./...`, module cache inside the attempt directory).
+- Rust: when `cargo` is on the box (`cargo test`, `CARGO_TARGET_DIR` and `CARGO_HOME` inside the attempt directory).
+- Anything else (Java, C#, PHP, Ruby, C++): out of scope, dropped as `language:<x>`.
+
+## Disk discipline
+
+The box this runs on is shared. Every candidate gets its own directory,
+`~/prforge/work/candidates/<run>-<owner>__<repo>`, holding the clone, the
+throwaway virtualenv or node_modules, and the compiler caches
+(`GOCACHE`, `GOMODCACHE`, `CARGO_TARGET_DIR`, `CARGO_HOME`). That directory is
+removed in a `finally` block the moment the candidate is decided - opened or
+dropped - and any peak over 200 MB is logged. Leftovers from a crashed run are
+cleared at the start of the next run. Nothing is written outside `~/prforge`.
+
 ## Hard constraints
 
 - No PR to a repo whose AI-contribution policy forbids it.

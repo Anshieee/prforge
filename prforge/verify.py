@@ -41,6 +41,26 @@ def _glob_tests(root, limit=5):
     return found
 
 
+GO_BIN = _which("go") or "/usr/local/go/bin/go"
+CARGO_BIN = _which("cargo") or os.path.expanduser("~/.cargo/bin/cargo")
+
+
+def supported_languages():
+    """Languages whose test runner actually exists on this host."""
+    langs = {"Python", "JavaScript", "TypeScript"}
+    if os.path.exists(GO_BIN):
+        langs.add("Go")
+    if os.path.exists(CARGO_BIN):
+        langs.add("Rust")
+    return langs
+
+
+def toolchains():
+    return {"python": sys.version.split()[0], "node": node_bin() or None,
+            "go": GO_BIN if os.path.exists(GO_BIN) else None,
+            "cargo": CARGO_BIN if os.path.exists(CARGO_BIN) else None}
+
+
 def node_bin():
     node = _which("node") or "/opt/node/bin/node"
     npm = _which("npm") or "/opt/node/bin/npm"
@@ -64,6 +84,16 @@ def detect(root):
                 else ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]
             return {"kind": "node", "setup": [install], "test": ["npm", "test", "--silent"],
                     "path_prefix": node_bin()}
+    if os.path.exists(os.path.join(root, "go.mod")) and os.path.exists(GO_BIN):
+        return {"kind": "go", "setup": [[GO_BIN, "mod", "download"]],
+                "test": [GO_BIN, "test", "./..."],
+                "env": {"GOCACHE": "{work}/gocache", "GOMODCACHE": "{work}/gomod",
+                        "GOFLAGS": "-mod=mod", "GOPATH": "{work}/gopath"}}
+    if os.path.exists(os.path.join(root, "Cargo.toml")) and os.path.exists(CARGO_BIN):
+        return {"kind": "rust", "setup": [[CARGO_BIN, "fetch", "--quiet"]],
+                "test": [CARGO_BIN, "test", "--quiet"],
+                "env": {"CARGO_TARGET_DIR": "{work}/cargo-target",
+                        "CARGO_HOME": "{work}/cargo-home"}}
     has_py_tests = bool(_glob_tests(root)) or any(
         os.path.exists(os.path.join(root, p)) for p in ("pytest.ini", "conftest.py", "tests", "test"))
     if has_py_tests:
@@ -116,8 +146,10 @@ def _cmd(argv, spec, workdir):
     return argv
 
 
-def _env(spec):
+def _env(spec, workdir=""):
     env = dict(os.environ)
+    for k, v in (spec.get("env") or {}).items():
+        env[k] = v.replace("{work}", workdir)
     env["CI"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PIP_NO_INPUT"] = "1"
@@ -142,7 +174,7 @@ def run(root, spec, workdir=None, timeout=None, setup=True):
     workdir = workdir or os.path.dirname(root)
     spec = dict(spec)
     spec["root"] = root
-    env = _env(spec)
+    env = _env(spec, workdir)
     if setup:
         for cmd in spec.get("setup") or []:
             try:
