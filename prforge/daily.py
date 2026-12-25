@@ -16,10 +16,27 @@ def _attempt(conn, run_id, repo, issue_number, stage, outcome, reason="", **kw):
         (run_id, repo, issue_number, stage, outcome, reason[:500], kw.get("model"), kw.get("branch"),
          kw.get("pr_number"), kw.get("pr_url"), kw.get("test_summary"), kw.get("duration_s"), db.now()))
     db.event(conn, f"attempt_{outcome}", f"{stage}: {reason}"[:300], repo or "")
+    # commit per attempt: a long run must be readable while it runs, and a crash
+    # must not erase the evidence of what was already decided
+    conn.commit()
 
 
 def today():
     return dt.date.today().isoformat()
+
+
+def _note_test_failure(conn, full_name, reason):
+    """A repo whose suite we cannot run is paused after two tries, not retried
+    every day at several minutes a go."""
+    row = conn.execute("SELECT test_failures FROM repos WHERE full_name=?", (full_name,)).fetchone()
+    count = (row["test_failures"] if row else 0) + 1
+    if count >= 2:
+        conn.execute("UPDATE repos SET test_failures=?, status='paused', drop_reason=? WHERE full_name=?",
+                     (count, f"tests_unrunnable:{reason[:60]}", full_name))
+        db.event(conn, "repo_paused", f"tests unrunnable twice: {reason[:120]}", full_name)
+    else:
+        conn.execute("UPDATE repos SET test_failures=? WHERE full_name=?", (count, full_name))
+    conn.commit()
 
 
 def _workdir(run_id, full_name):
@@ -54,6 +71,11 @@ def _try_repo(conn, run_id, repo_row, gh, model, dry_run, log):
             conn.execute("UPDATE repos SET status='dropped', drop_reason='claim_required' WHERE full_name=?",
                          (name,))
             return "dropped", ("policy", "claim_required")
+        # the verdict is part of the record for every repo we touch, not only drops:
+        # ai=ok, no claim rule, and the evidence it was decided on
+        _attempt(conn, run_id, name, None, "policy", "pass",
+                 f"ai={pol.ai} claim={pol.needs_permission} disclosure={pol.disclosure_required} :: "
+                 + " | ".join(pol.reasons)[:400])
 
         # 2. an issue with no linked PR and no competing claim
         issue = issue_mod.pick(gh, name)
@@ -63,11 +85,15 @@ def _try_repo(conn, run_id, repo_row, gh, model, dry_run, log):
         # 3. clone, then prove the baseline suite is green before touching anything
         root = os.path.join(workdir, "repo")
         gitutil.clone(name, root)
+        sub = verify.project_root(root)
+        if sub != root:
+            root = sub  # monorepo: test the package that has the build config
         spec = verify.detect(root)
         if not spec:
             return "dropped", ("tests", "no_test_runner_detected")
-        baseline = verify.verify(root, spec, workdir=workdir)
+        baseline = verify.verify(root, spec, workdir=workdir, timeout=config.BASELINE_TIMEOUT)
         if not baseline["ok"]:
+            _note_test_failure(conn, name, baseline["reason"])
             return "dropped", ("tests", baseline["reason"])
 
         if dry_run:
@@ -92,6 +118,7 @@ def _try_repo(conn, run_id, repo_row, gh, model, dry_run, log):
         code, out = verify.run(root, spec, workdir=workdir)
         summary = verify.summarize(out)
         if code != 0:
+            _note_test_failure(conn, name, f"patched_tests_failed:{code}")
             return "dropped", ("tests", f"patched_tests_failed:{code}")
         test_summary = (f"`{' '.join(spec['test'])}` on the patched tree: "
                         f"{summary['passed']} passed, {summary['failed']} failed "
@@ -140,6 +167,7 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
         cur = conn.execute("INSERT INTO runs (kind, started_at, target, status, note) VALUES (?,?,?,?,?)",
                            ("daily", db.now(), target, "running", ""))
         run_id = cur.lastrowid
+        conn.commit()
         if not ok:
             conn.execute("UPDATE runs SET status='blocked', finished_at=?, note=? WHERE id=?",
                          (db.now(), f"model unavailable: {reason}", run_id))
@@ -159,7 +187,11 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
             "SELECT DISTINCT repo FROM attempts WHERE at LIKE ? AND outcome='opened'", (today() + "%",))}
         repos = pool.active_repos(conn)
         random.shuffle(repos)
-        repos.sort(key=lambda r: -r["score"])
+        # repos that can actually yield a PR first, then by pool score
+        # a repo that can yield a PR first, then smaller clones before bigger ones:
+        # a suite that runs in a minute is what makes five a day possible
+        repos.sort(key=lambda r: (0 if (r["open_good_issues"] or 0) > 0 else 1,
+                                  0 if (r["size_kb"] or 0) < 40000 else 1, -r["score"]))
         opened = dropped = 0
         log(f"daily run {run_id}: target={target} pool={len(repos)} already_used_today={len(used_today)}")
 

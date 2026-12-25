@@ -155,15 +155,23 @@ def admits_newcomers(counts, min_authors=6, max_top_share=0.5):
     return n >= min_authors or (n >= 3 and first >= 1)
 
 
-def _score(outside, total, good_issues, has_ci, stars):
+def _score(outside, total, good_issues, has_ci, stars, size_kb=0):
     rate = outside / total if total else 0.0
+    size_penalty = 0
+    if size_kb > 300000:
+        size_penalty = 12
+    elif size_kb > 100000:
+        size_penalty = 6
+    elif size_kb > 40000:
+        size_penalty = 2
     return round(
         40 * min(rate, 1.0)
         + 8 * min(outside, 10)
         + 2 * min(good_issues, 15)
         + (5 if has_ci else 0)
         + (2 if stars and stars > 200 else 0)
-        - (3 if stars and stars > 60000 else 0),  # giant repos: slow CI, pickier review
+        - (3 if stars and stars > 60000 else 0)  # giant repos: slow CI, pickier review
+        - size_penalty,
         2)
 
 
@@ -203,6 +211,14 @@ def assess(gh, full_name, counts):
         return {"full_name": full_name, "status": "dropped", "drop_reason": "claim_required",
                 "ai_policy": pol.ai}
 
+    try:
+        root_listing = gh.get(f"/repos/{full_name}/contents/")
+    except GitHubError:
+        root_listing = []
+    verifiable, why = verify.verifiable_from_listing(root_listing)
+    if not verifiable:
+        return {"full_name": full_name, "status": "dropped", "drop_reason": f"not_verifiable:{why}"}
+
     has_ci = 0
     try:
         workflows = gh.get(f"/repos/{full_name}/contents/.github/workflows")
@@ -228,6 +244,7 @@ def assess(gh, full_name, counts):
         "full_name": full_name,
         "language": language,
         "stars": stars,
+        "size_kb": meta.get("size") or 0,
         "default_branch": meta.get("default_branch") or "main",
         "outside_merged": outside,
         "total_merged": total,
@@ -239,7 +256,7 @@ def assess(gh, full_name, counts):
         "ai_policy": pol.ai,
         "needs_permission": 1 if pol.needs_permission else 0,
         "has_ci": has_ci,
-        "score": _score(outside, total, len(good), has_ci, stars),
+        "score": _score(outside, total, len(good), has_ci, stars, meta.get("size") or 0),
         "status": "active",
         "drop_reason": None,
     }

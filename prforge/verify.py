@@ -29,6 +29,59 @@ def _read(path):
         return ""
 
 
+BUILD_FILES = {"pyproject.toml", "setup.py", "setup.cfg", "package.json", "go.mod", "Cargo.toml"}
+TEST_DIRS = {"tests", "test", "spec", "__tests__"}
+
+
+def verifiable_from_listing(entries):
+    """Decide from the repo's root listing alone whether we could run its suite.
+
+    One API call instead of a clone, an install and a five-minute suite: most
+    repos that cannot be verified are obvious from their file names.
+    """
+    names = {e.get("name") for e in entries if isinstance(e, dict)}
+    types = {e.get("name"): e.get("type") for e in entries if isinstance(e, dict)}
+    has_build = bool(names & BUILD_FILES)
+    has_tests = any(types.get(n) == "dir" for n in TEST_DIRS & names)
+    if has_build and has_tests:
+        return True, "ok"
+    if not has_build:
+        return False, "no_build_config_at_root"
+    return False, "no_tests_dir_at_root"
+
+
+def project_root(root):
+    """The directory that actually holds the build config.
+
+    Many repos are monorepos: no setup.py at the top, the packages live one or
+    two levels down (packages/<name>/pyproject.toml). If the top has no config
+    and exactly one project below does, that project is the root we can test.
+    Two or more is ambiguous, and we do not guess.
+    """
+    names = ("pyproject.toml", "setup.py", "setup.cfg", "package.json", "go.mod", "Cargo.toml")
+    skip = {".git", "node_modules", "docs", "doc", "examples", "example", "tests", "test",
+            ".github", "vendor", "target"}
+
+    def has_config(path):
+        return any(os.path.exists(os.path.join(path, f)) for f in names)
+
+    if has_config(root):
+        return root
+    found = []
+    for name in sorted(os.listdir(root)):
+        sub = os.path.join(root, name)
+        if not os.path.isdir(sub) or name in skip:
+            continue
+        if has_config(sub):
+            found.append(sub)
+            continue
+        for inner in sorted(os.listdir(sub)):
+            deeper = os.path.join(sub, inner)
+            if os.path.isdir(deeper) and inner not in skip and has_config(deeper):
+                found.append(deeper)
+    return found[0] if len(found) == 1 else root
+
+
 def _glob_tests(root, limit=5):
     found = []
     for base, dirs, files in os.walk(root):
@@ -97,15 +150,23 @@ def detect(root):
     has_py_tests = bool(_glob_tests(root)) or any(
         os.path.exists(os.path.join(root, p)) for p in ("pytest.ini", "conftest.py", "tests", "test"))
     if has_py_tests:
-        deps = []
-        if os.path.exists(os.path.join(root, "pyproject.toml")) or os.path.exists(os.path.join(root, "setup.py")):
-            deps.append(["pip", "install", "-q", "-e", ".", "--disable-pip-version-check"])
-        else:
-            for cand in ("requirements-dev.txt", "requirements-test.txt", "requirements.txt"):
-                if os.path.exists(os.path.join(root, cand)):
-                    deps.append(["pip", "install", "-q", "-r", cand, "--disable-pip-version-check"])
-                    break
-        return {"kind": "python", "setup": [["pip", "install", "-q", "pytest", "--disable-pip-version-check"]] + deps,
+        # alternatives, tried in order until one installs: a collection error
+        # (pytest exit 2) is almost always a missing test extra, not a bad repo
+        alts = []
+        if os.path.exists(os.path.join(root, "pyproject.toml")):
+            alts = [["pip", "install", "-q", "-e", ".[test]", "--disable-pip-version-check"],
+                    ["pip", "install", "-q", "-e", ".[dev]", "--disable-pip-version-check"],
+                    ["pip", "install", "-q", "-e", ".[tests]", "--disable-pip-version-check"],
+                    ["pip", "install", "-q", "-e", ".", "--disable-pip-version-check"]]
+        elif os.path.exists(os.path.join(root, "setup.py")):
+            alts = [["pip", "install", "-q", "-e", ".", "--disable-pip-version-check"]]
+        for cand in ("requirements-dev.txt", "requirements-test.txt", "requirements.txt"):
+            if os.path.exists(os.path.join(root, cand)):
+                alts.append(["pip", "install", "-q", "-r", cand, "--disable-pip-version-check"])
+                break
+        return {"kind": "python",
+                "setup": [["pip", "install", "-q", "pytest", "--disable-pip-version-check"]],
+                "setup_alternatives": alts,
                 "test": ["pytest", "-q", "--no-header", "-p", "no:cacheprovider"]}
     return None
 
@@ -191,6 +252,18 @@ def run(root, spec, workdir=None, timeout=None, setup=True):
             code, out = _run(resolved, root, env, min(timeout, 900))
             if code != 0:
                 return code, "setup_failed: " + out
+        alts = spec.get("setup_alternatives") or []
+        if alts:
+            last = ""
+            for cmd in alts:
+                resolved = _cmd(cmd, spec, workdir)
+                code, out = _run(resolved, root, env, min(timeout, 900))
+                if code == 0:
+                    last = ""
+                    break
+                last = out
+            if last:
+                return 2, "setup_failed: no dependency set installed\n" + last
     try:
         test_cmd = _cmd(spec["test"], spec, workdir)
     except RuntimeError as exc:
@@ -198,12 +271,12 @@ def run(root, spec, workdir=None, timeout=None, setup=True):
     return _run(test_cmd, root, env, timeout)
 
 
-def verify(root, spec=None, workdir=None):
+def verify(root, spec=None, workdir=None, timeout=None):
     """Baseline suite on the clean tree must pass before we generate anything."""
     spec = spec or detect(root)
     if not spec:
         return {"ok": False, "reason": "no_test_runner_detected", "summary": {}}
-    code, out = run(root, spec, workdir=workdir)
+    code, out = run(root, spec, workdir=workdir, timeout=timeout)
     if code != 0:
         summary = summarize(out)
         reason = "baseline_tests_failed" if "setup_failed" not in out else "setup_failed"

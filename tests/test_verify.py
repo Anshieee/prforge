@@ -84,3 +84,41 @@ class PatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MonorepoTests(unittest.TestCase):
+    def test_root_project_is_used_when_config_is_at_top(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "pyproject.toml", "[project]\nname='x'\n")
+            self.assertEqual(verify.project_root(d), d)
+
+    def test_single_child_package_is_used(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "README.md", "x")
+            _write(Path(d) / "packages" / "core" / "pyproject.toml", "[project]\nname='c'\n")
+            self.assertEqual(verify.project_root(d), str(Path(d) / "packages" / "core"))
+
+    def test_two_child_packages_are_ambiguous(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "a" / "pyproject.toml", "x")
+            _write(Path(d) / "b" / "pyproject.toml", "x")
+            self.assertEqual(verify.project_root(d), d)
+
+
+class VerifiableTests(unittest.TestCase):
+    def _entries(self, names):
+        return [{"name": n, "type": ("dir" if n in ("tests", "test", "src") else "file")} for n in names]
+
+    def test_build_config_and_tests_is_verifiable(self):
+        ok, why = verify.verifiable_from_listing(self._entries(["pyproject.toml", "tests", "README.md"]))
+        self.assertTrue(ok)
+
+    def test_no_build_config_is_not_verifiable(self):
+        ok, why = verify.verifiable_from_listing(self._entries(["README.md", "packages", "tests"]))
+        self.assertFalse(ok)
+        self.assertEqual(why, "no_build_config_at_root")
+
+    def test_no_tests_dir_is_not_verifiable(self):
+        ok, why = verify.verifiable_from_listing(self._entries(["pyproject.toml", "src", "README.md"]))
+        self.assertFalse(ok)
+        self.assertEqual(why, "no_tests_dir_at_root")

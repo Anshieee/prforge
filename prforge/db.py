@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS repos (
   full_name TEXT PRIMARY KEY,
   language TEXT,
   stars INTEGER DEFAULT 0,
+  size_kb INTEGER DEFAULT 0,
   archived INTEGER DEFAULT 0,
   default_branch TEXT DEFAULT 'main',
   outside_merged INTEGER DEFAULT 0,
@@ -31,7 +32,8 @@ CREATE TABLE IF NOT EXISTS repos (
   prs_opened INTEGER DEFAULT 0,
   prs_merged INTEGER DEFAULT 0,
   prs_closed INTEGER DEFAULT 0,
-  prs_stuck INTEGER DEFAULT 0
+  prs_stuck INTEGER DEFAULT 0,
+  test_failures INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS issues (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,9 +122,12 @@ def now():
 
 @contextmanager
 def connect(path=None):
-    conn = sqlite3.connect(str(path or config.DB_PATH), timeout=30)
+    # isolation_level=None: autocommit, so a long run never holds a write lock
+    # that starves the pool refresh or the analytics pass
+    conn = sqlite3.connect(str(path or config.DB_PATH), timeout=60, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=60000")
     conn.execute("PRAGMA foreign_keys=ON")
     try:
         yield conn
@@ -133,6 +138,8 @@ def connect(path=None):
 
 MIGRATIONS = {
     "repos": {
+        "test_failures": "INTEGER DEFAULT 0",
+        "size_kb": "INTEGER DEFAULT 0",
         "outside_authors": "INTEGER DEFAULT 0",
         "top_author_share": "REAL DEFAULT 0",
         "first_timers": "INTEGER DEFAULT 0",

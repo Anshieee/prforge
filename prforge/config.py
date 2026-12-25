@@ -45,6 +45,9 @@ MAX_DIFF_FILES = int(os.environ.get("MAX_DIFF_FILES", "8"))
 MAX_DIFF_LINES = int(os.environ.get("MAX_DIFF_LINES", "400"))
 MAX_FIX_ATTEMPTS = int(os.environ.get("MAX_FIX_ATTEMPTS", "2"))
 TEST_TIMEOUT = int(os.environ.get("TEST_TIMEOUT", "900"))
+# A suite that cannot finish in five minutes on a clean clone is not viable for
+# a daily run: the repo is recorded and paused rather than retried.
+BASELINE_TIMEOUT = int(os.environ.get("BASELINE_TIMEOUT", "300"))
 CLONE_TIMEOUT = int(os.environ.get("CLONE_TIMEOUT", "600"))
 
 WEB_HOST = os.environ.get("WEB_HOST", "100.100.89.90")
