@@ -147,9 +147,9 @@ def _try_docs(conn, run_id, repo_row, gh, model, dry_run, log):
         result = publish.publish_docs(gh, repo_row, defect, patch, evidence, workdir)
         conn.execute(
             "INSERT INTO prs (repo, number, url, issue_number, branch, title, state, created_at,"
-            " last_checked_at) VALUES (?,?,?,?,?,?,'open',?,?)",
+            " last_checked_at, run_id) VALUES (?,?,?,?,?,?,'open',?,?,?)",
             (name, result["pr_number"], result["pr_url"], None, result["branch"],
-             publish.docs_title(defect), db.now(), db.now()))
+             publish.docs_title(defect), db.now(), db.now(), run_id))
         conn.execute("UPDATE repos SET prs_opened=prs_opened+1, last_used_at=? WHERE full_name=?",
                      (db.now(), name))
         result["test_summary"] = f"mechanical: {evidence}"
@@ -237,9 +237,9 @@ def _try_repo(conn, run_id, repo_row, gh, model, dry_run, log):
                                  model_id=config.MODEL_ID)
         conn.execute(
             "INSERT INTO prs (repo, number, url, issue_number, branch, title, state, created_at,"
-            " last_checked_at) VALUES (?,?,?,?,?,?,'open',?,?)",
+            " last_checked_at, run_id) VALUES (?,?,?,?,?,?,'open',?,?,?)",
             (name, result["pr_number"], result["pr_url"], issue["number"], result["branch"],
-             issue["title"], db.now(), db.now()))
+             issue["title"], db.now(), db.now(), run_id))
         conn.execute("UPDATE repos SET prs_opened=prs_opened+1, last_used_at=? WHERE full_name=?",
                      (db.now(), name))
         result["issue_number"] = issue["number"]
@@ -285,7 +285,7 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
 
         rollout = db.kv_get(conn, "rollout", "staged")
         if rollout != "full":
-            staged_cap = min(target, config.FIRST_BATCH_SIZE)
+            staged_cap = min(target, config.STAGED_CAP)
             log(f"staged rollout: target {target} capped to {staged_cap} until the first batch is reviewed")
             target = staged_cap
             conn.execute("UPDATE runs SET target=?, note=? WHERE id=?",

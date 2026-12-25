@@ -139,6 +139,9 @@ def connect(path=None):
 
 
 MIGRATIONS = {
+    "prs": {
+        "run_id": "INTEGER",
+    },
     "repos": {
         "test_failures": "INTEGER DEFAULT 0",
         "size_kb": "INTEGER DEFAULT 0",
@@ -158,6 +161,42 @@ def migrate(conn):
         for name, decl in cols.items():
             if name not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    # older rows: the attempt that opened the PR is the record of its run
+    conn.execute("UPDATE prs SET run_id=(SELECT run_id FROM attempts a WHERE a.pr_url=prs.url)"
+                 " WHERE run_id IS NULL")
+
+
+def quality_by_run(conn, limit=10):
+    """Opened, merged, closed unmerged and still open, per run.
+
+    The number that matters is the wrong rate: of the PRs whose fate is known,
+    how many were closed without merging. Open ones are neither.
+    """
+    rows = [dict(r) for r in conn.execute(
+        "SELECT r.id run_id, r.started_at, r.status, r.target,"
+        " (SELECT count(*) FROM prs p WHERE p.run_id=r.id) opened,"
+        " (SELECT count(*) FROM prs p WHERE p.run_id=r.id AND p.state='merged') merged,"
+        " (SELECT count(*) FROM prs p WHERE p.run_id=r.id AND p.state='closed') closed,"
+        " (SELECT count(*) FROM prs p WHERE p.run_id=r.id AND p.state='open') open"
+        " FROM runs r WHERE r.kind='daily' ORDER BY r.id DESC LIMIT ?", (limit,))]
+    for r in rows:
+        settled = (r["merged"] or 0) + (r["closed"] or 0)
+        r["settled"] = settled
+        r["wrong_rate"] = round(100.0 * (r["closed"] or 0) / settled, 1) if settled else None
+    return rows
+
+
+def quality_totals(conn):
+    row = dict(conn.execute(
+        "SELECT count(*) opened,"
+        " sum(CASE WHEN state='merged' THEN 1 ELSE 0 END) merged,"
+        " sum(CASE WHEN state='closed' THEN 1 ELSE 0 END) closed,"
+        " sum(CASE WHEN state='open' THEN 1 ELSE 0 END) open FROM prs").fetchone())
+    for k in ("merged", "closed", "open"):
+        row[k] = row[k] or 0
+    row["settled"] = row["merged"] + row["closed"]
+    row["wrong_rate"] = round(100.0 * row["closed"] / row["settled"], 1) if row["settled"] else None
+    return row
 
 
 def init(path=None):

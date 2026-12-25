@@ -87,6 +87,12 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class StagedCapTests(unittest.TestCase):
+    def test_the_staged_cap_is_ten(self):
+        # ten a day until the wrong-PR rate has proven itself at fifty
+        self.assertEqual(config.STAGED_CAP, 10)
+
+
 class DiskGuardTests(DailyLoopTests):
     def _seed(self, n=3):
         with db.connect(self.db_path) as conn:
@@ -126,7 +132,7 @@ class StagedRolloutTests(DailyLoopTests):
         with db.connect(self.db_path) as conn:
             run = conn.execute("SELECT target, note FROM runs ORDER BY id DESC LIMIT 1").fetchone()
             self.assertEqual(db.kv_get(conn, "rollout", "staged"), "staged")
-        self.assertEqual(run["target"], config.FIRST_BATCH_SIZE)
+        self.assertEqual(run["target"], config.STAGED_CAP)
         self.assertIn("staged", run["note"])
 
     def test_promotion_allows_the_full_target(self):

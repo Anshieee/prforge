@@ -29,6 +29,8 @@ def build(conn, weeks_back=0):
         "SELECT repo, number, url, title FROM prs WHERE substr(merged_at,1,10) BETWEEN ? AND ?"
         " ORDER BY merged_at DESC", (s0, s1))]
     last_run = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    quality = db.quality_by_run(conn, 7)
+    qt = db.quality_totals(conn)
     lines = [f"# prforge weekly digest - {s0} to {s1}", ""]
     lines.append(f"**{opened} PRs opened, {merged} merged, {closed} closed unmerged** "
                  f"(target {config.DAILY_TARGET}/day, {config.DAILY_TARGET*7}/week)")
@@ -37,6 +39,17 @@ def build(conn, weeks_back=0):
                  + (f" ({100.0*drops/attempts:.0f}% drop rate)" if attempts else ""))
     lines.append(f"- open now: {open_now} - stuck >7d: {stuck} - stuck >30d: {stuck30} - needs a change: {needs}")
     lines.append(f"- pool: {pool} repos")
+    if qt["settled"]:
+        lines.append(f"- right vs wrong: {qt['merged']} merged, {qt['closed']} closed unmerged, "
+                     f"{qt['open']} still open - wrong rate {qt['wrong_rate']:.0f}% of the settled ones")
+    if any(q["opened"] for q in quality):
+        lines += ["", "## right and wrong, per run"]
+        for q in quality:
+            if not q["opened"]:
+                continue
+            rate = "n/a" if q["wrong_rate"] is None else f"{q['wrong_rate']:.0f}% wrong"
+            lines.append(f"- run {q['run_id']} ({(q['started_at'] or '')[:16]}): opened {q['opened']}, "
+                         f"merged {q['merged']}, closed unmerged {q['closed']}, open {q['open']} - {rate}")
     if last_run and last_run["status"] == "blocked":
         lines.append("")
         lines.append(f"**blocker:** {last_run['note']}")

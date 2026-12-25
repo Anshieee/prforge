@@ -89,6 +89,9 @@ def collect(conn, today=None):
     s["rollout"] = db.kv_get(conn, "rollout", "staged")
     s["staged_batch"] = db.kv_get(conn, "staged_batch")
     s["pool_last_refresh"] = db.kv_get(conn, "pool_last_refresh")
+    s["quality"] = db.quality_by_run(conn, 8)
+    s["quality_total"] = db.quality_totals(conn)
+    s["staged_cap"] = config.STAGED_CAP
     s["target"] = config.DAILY_TARGET
     s["model"] = {"id": config.MODEL_ID, "base": config.MODEL_BASE_URL}
     s["state"] = state_line(s)
@@ -123,7 +126,7 @@ def state_line(s):
     elif s.get("pool_last_refresh"):
         bits.append(("", f"Pool last completed {(s['pool_last_refresh'])[:16]} with {s['pool_active']} active repos."))
     if s.get("rollout") != "full":
-        bits.append(("warn", f"Staged rollout: the daily target is capped at {config.FIRST_BATCH_SIZE} "
+        bits.append(("warn", f"Staged rollout: the daily target is capped at {config.STAGED_CAP} "
                              f"until the first batch is reviewed and promoted. Staged batch: "
                              f"{s.get('staged_batch') or 'none yet'}."))
     return bits
@@ -173,7 +176,25 @@ def render(conn, today=None):
                        "warn" if s["drop_rate_today"] and s["drop_rate_today"] > 60 else ""))
     parts.append(_card(s["pool_active"], "pool size", "good" if s["pool_active"] >= config.POOL_MIN_SIZE else "bad"))
     parts.append(_card(s["merged_total"], "merged all time", "good" if s["merged_total"] else ""))
+    qt = s["quality_total"]
+    parts.append(_card("n/a" if qt["wrong_rate"] is None else f"{qt['wrong_rate']:.0f}%",
+                       "wrong so far (closed unmerged of the settled)",
+                       "bad" if (qt["wrong_rate"] or 0) >= 40 else ("warn" if qt["wrong_rate"] else "")))
     parts.append("</div>")
+
+    parts.append("<h2>right and wrong, per run</h2>")
+    parts.append(f"<div class='note'>&#9679; {qt['opened']} opened in total: {qt['merged']} merged, "
+                 f"{qt['closed']} closed unmerged, {qt['open']} still open. "
+                 f"The wrong rate counts only PRs whose fate is known.</div>")
+    rows = []
+    for q in s["quality"]:
+        if not q["opened"]:
+            continue
+        rows.append([html.escape((q["started_at"] or "")[:16]),
+                     str(q["opened"]), str(q["merged"]), str(q["closed"]), str(q["open"]),
+                     "n/a" if q["wrong_rate"] is None else f"{q['wrong_rate']:.0f}%"])
+    parts.append(_table(["run started", "opened", "merged", "closed unmerged", "open", "wrong rate"], rows,
+                        "no PRs opened by a run yet"))
 
     parts.append("<h2>state</h2>")
     for cls, text in s["state"]:
