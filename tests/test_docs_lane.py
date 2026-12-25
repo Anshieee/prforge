@@ -380,6 +380,12 @@ class LinkStateTests(unittest.TestCase):
             _write(root / "README.md", "See [data](docs/data) for loading.\n")
             self.assertEqual(docs_lane.find_defects(d, check_links=False), [])
 
+    def test_a_path_under_an_environment_variable_is_not_a_repo_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "README.md",
+                   "State lives in `XINFERENCE_HOME/worker-relaunches.json` on the host.\n")
+            self.assertEqual(docs_lane.find_defects(d, check_links=False), [])
+
     def test_an_absolute_path_is_not_a_repo_path(self):
         with tempfile.TemporaryDirectory() as d:
             _write(Path(d) / "README.md", "Set it to `/srv/strata/model.json` before starting.\n")

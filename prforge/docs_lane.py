@@ -322,6 +322,10 @@ def find_defects(root, check_links=True, max_links=25, opener=None):
             for token in PATH_RE.findall(line):
                 if token.startswith("/"):
                     continue        # an absolute path names a file on a host, not in the repo
+                if token.split("/")[0].isupper() and len(token.split("/")[0]) > 2:
+                    continue        # XINFERENCE_HOME/x.json is a variable, not a repo path
+                if any(ch in token for ch in "$<>{}"):
+                    continue
                 tok = token[2:] if token.startswith("./") else token
                 if tok in tree:
                     continue
