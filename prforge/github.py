@@ -184,7 +184,7 @@ class GitHub:
                 worst = state
         return {"state": worst, "runs": [{"name": r.get("name"), "conclusion": r.get("conclusion"),
                                           "status": r.get("status"), "id": r.get("id"),
-                                          "output": (r.get("output") or {}).get("summary", "")[:2000]}
+                                          "output": ((r.get("output") or {}).get("summary") or "")[:2000]}
                                          for r in runs]}
 
     def create_fork(self, full_name):
