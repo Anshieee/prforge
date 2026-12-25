@@ -86,6 +86,9 @@ BADGE_HOSTS = ("img.shields.io", "shields.io", "badgen.net", "badge.fury.io", "c
 # GitHub renders these for humans and answers 404 to plain clients, so they are
 # not evidence of a broken link.
 NOISE_PATHS = ("/stargazers", "/forks", "/watchers", "/network", "/graphs", "/pulse", "/community")
+# a docs page may point at a server the reader runs themselves: never a defect
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]", "example.com", "example.org",
+               "example.net", "your-domain.com", "yourdomain.com")
 
 
 def _is_badge(url):
@@ -198,20 +201,33 @@ def cli_names(root):
     return {n for n in names if n and len(n) > 2 and not n.startswith(".")}
 
 
-def url_ok(url, timeout=6, opener=None):
-    """True if the URL resolves to something that is not a 4xx/5xx."""
+def url_state(url, timeout=6, opener=None):
+    """One of "ok", "dead" or "unknown" for a URL.
+
+    Only a 4xx/5xx answer is evidence of a dead link. A redirect a browser
+    follows, a host that refuses robots, a timeout or a TLS complaint are
+    "unknown": reporting those as broken is how a wrong PR gets written.
+    """
     opener = opener or urllib.request.urlopen
     req = urllib.request.Request(url, method="GET",
                                  headers={"User-Agent": "Mozilla/5.0 (prforge link check)"})
     try:
         with opener(req, timeout=timeout) as r:
-            return 200 <= getattr(r, "status", 200) < 400
+            code = getattr(r, "status", 200) or 200
+            if 200 <= code < 400:
+                return "ok"
+            return "dead" if code >= 400 else "unknown"
     except urllib.error.HTTPError as e:
         if e.code in (403, 405, 429):   # blocked to robots, not dead
-            return True
-        return False
+            return "ok"
+        return "dead" if e.code >= 400 else "unknown"
     except Exception:
-        return False
+        return "unknown"
+
+
+def url_ok(url, timeout=6, opener=None):
+    """True only when the URL is known to resolve."""
+    return url_state(url, timeout=timeout, opener=opener) == "ok"
 
 
 def find_defects(root, check_links=True, max_links=25, opener=None):
@@ -242,7 +258,11 @@ def find_defects(root, check_links=True, max_links=25, opener=None):
                 clean = url.rstrip(".,;:")
                 if _is_badge(clean) or any(ord(ch) > 127 for ch in clean):
                     continue
-                if check_links and not url_ok(clean, opener=opener) and not url_ok(clean, opener=opener):
+                host = clean.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+                if host in LOCAL_HOSTS:
+                    continue
+                if (check_links and url_state(clean, opener=opener) == "dead"
+                        and url_state(clean, opener=opener) == "dead"):
                     defects.append(Defect("dead_link", rel, i, clean,
                                           f"{clean} does not resolve", severity=3,
                                           line_text=line))
@@ -270,7 +290,8 @@ def find_defects(root, check_links=True, max_links=25, opener=None):
                     # a link that climbs out of the repo is written for GitHub's web
                     # view (../../releases/tag), not a file in the tree: not our call
                     continue
-                if resolved in tree or clean_path in tree:
+                if (os.path.exists(os.path.join(root, resolved))
+                        or os.path.exists(os.path.join(root, clean_path))):
                     if frag and not SKIP_FRAGMENTS.match(frag):
                         other = read(os.path.join(root, resolved)) or read(os.path.join(root, clean_path))
                         if other and slugify(frag) not in anchors(other):
@@ -299,7 +320,9 @@ def find_defects(root, check_links=True, max_links=25, opener=None):
                                           f"{flag} is documented but does not appear in the code",
                                           severity=2, line_text=line))
             for token in PATH_RE.findall(line):
-                tok = token.lstrip("./")
+                if token.startswith("/"):
+                    continue        # an absolute path names a file on a host, not in the repo
+                tok = token[2:] if token.startswith("./") else token
                 if tok in tree:
                     continue
                 if any(t.endswith("/" + tok) for t in tree):

@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 from prforge import docs_lane
@@ -21,7 +22,7 @@ class FakeOpener:
         url = req.full_url if hasattr(req, "full_url") else str(req)
         self.seen.append(url)
         if any(d in url for d in self.dead):
-            raise OSError("no route to host")
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
 
         class R:
             status = 200
@@ -236,7 +237,7 @@ class NoiseUrlTests(unittest.TestCase):
             def __call__(self, req, timeout=None):
                 self.calls += 1
                 if self.calls == 1:
-                    raise OSError("transient")
+                    raise urllib.error.HTTPError(str(req), 500, "boom", {}, None)
 
                 class R:
                     status = 200
@@ -338,3 +339,48 @@ class RelativeLinkTests(unittest.TestCase):
                              line_text="See [setup](#setup).")
         ok, why = docs_lane.verify_fix(str(self.root), d)
         self.assertTrue(ok, why)
+
+class LinkStateTests(unittest.TestCase):
+    """Only a 4xx/5xx answer is evidence; everything else is unknown."""
+
+    def test_404_is_dead(self):
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(str(req), 404, "Not Found", {}, None)
+        self.assertEqual(docs_lane.url_state("https://x.test/a", opener=opener), "dead")
+
+    def test_a_refused_connection_is_unknown_not_dead(self):
+        def opener(req, timeout=None):
+            raise OSError("connection reset by peer")
+        self.assertEqual(docs_lane.url_state("https://x.test/a", opener=opener), "unknown")
+
+    def test_403_for_robots_is_alive(self):
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(str(req), 403, "Forbidden", {}, None)
+        self.assertEqual(docs_lane.url_state("https://x.test/a", opener=opener), "ok")
+
+    def test_an_unreachable_link_is_not_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "README.md", "See https://qm.example.test/q/abc for the group.\n")
+
+            def opener(req, timeout=None):
+                raise OSError("reset")
+            self.assertEqual(docs_lane.find_defects(d, opener=opener), [])
+
+    def test_localhost_and_example_hosts_are_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "README.md",
+                   "Open http://127.0.0.1:8765/ui then http://localhost:3000/x\n")
+            self.assertEqual(docs_lane.find_defects(d, opener=FakeOpener()), [])
+
+    def test_a_relative_link_to_a_directory_is_fine(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _write(root / "docs" / "index.md", "# Index\n")
+            (root / "docs" / "data").mkdir()
+            _write(root / "README.md", "See [data](docs/data) for loading.\n")
+            self.assertEqual(docs_lane.find_defects(d, check_links=False), [])
+
+    def test_an_absolute_path_is_not_a_repo_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "README.md", "Set it to `/srv/strata/model.json` before starting.\n")
+            self.assertEqual(docs_lane.find_defects(d, check_links=False), [])
