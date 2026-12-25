@@ -94,32 +94,47 @@ def _try_docs(conn, run_id, repo_row, gh, model, dry_run, log):
             return "dropped", ("docs", f"dry_run: {defect.kind} in {defect.path}:{defect.line}")
 
         prompt = docs_lane.prompt_for(defect, root)
-        reply = model.chat([{"role": "system", "content": DOCS_SYSTEM},
-                            {"role": "user", "content": prompt}], max_tokens=2000)
-        patch, err = fixgen.parse_diff(reply)
-        if not patch:
-            # one more ask, with the failure named: models drift off the format
+        patch, err, feedback = None, None, ""
+        for _ in range(2):
             reply = model.chat([{"role": "system", "content": DOCS_SYSTEM},
-                                {"role": "user", "content": prompt + RETRY_NUDGE}], max_tokens=2000)
+                                {"role": "user", "content": prompt + feedback}], max_tokens=2000)
             patch, err = fixgen.parse_diff(reply)
+            if not patch:
+                feedback = "\n\nYour previous reply was rejected: " + (err or "no diff") + RETRY_NUDGE
+                continue
+            ok, info = fixgen.check_diff(patch, allow_deletions=True)
+            if not ok:
+                patch, err = None, info
+                feedback = "\n\nYour previous reply was rejected: " + str(info) + RETRY_NUDGE
+                continue
+            rep = fixgen.report(info)
+            touched = rep.get("files") or []
+            if len(set(touched)) != 1 or touched[0] != defect.path:
+                patch, err = None, f"docs_fix_touched_wrong_files:{touched}"
+                feedback = ("\n\nYour previous reply changed " + ", ".join(touched) +
+                            ". Change only " + defect.path + " and nothing else.")
+                continue
+            if (rep.get("added", 0) + rep.get("removed", 0)) > 12:
+                patch, err = None, "docs_fix_too_large"
+                feedback = "\n\nYour previous reply was too large. Make the smallest possible edit."
+                continue
+            applied, aerr = gitutil.apply_patch(root, patch)
+            if not applied:
+                patch, err = None, f"apply_failed:{aerr[:120]}"
+                gitutil.reset_tree(root)
+                feedback = ("\n\nYour previous diff did not apply: " + " ".join(aerr.split())[:150] +
+                            ". Output one valid unified diff with correct @@ line counts.")
+                continue
+            ok, evidence = docs_lane.verify_fix(root, defect)
+            if not ok:
+                patch, err = None, f"docs_check_failed:{evidence}"
+                gitutil.reset_tree(root)
+                feedback = ("\n\nAfter applying your diff the mechanical check failed: " + evidence +
+                            ". Fix exactly that.")
+                continue
+            break
         if not patch:
             return "dropped", ("docs", err or "no_diff")
-        ok, info = fixgen.check_diff(patch, allow_deletions=True)
-        if not ok:
-            return "dropped", ("docs", f"diff_rejected:{info}")
-        rep = fixgen.report(info)
-        touched = rep.get("files") or []
-        if len(set(touched)) != 1 or touched[0] != defect.path:
-            return "dropped", ("docs", f"docs_fix_touched_wrong_files:{touched}")
-        if (rep.get("added", 0) + rep.get("removed", 0)) > 12:
-            return "dropped", ("docs", f"docs_fix_too_large:{rep.get('added', 0) + rep.get('removed', 0)}")
-        applied, err = gitutil.apply_patch(root, patch)
-        if not applied:
-            return "dropped", ("docs", f"apply_failed:{err[:160]}")
-        ok, evidence = docs_lane.verify_fix(root, defect)
-        if not ok:
-            return "dropped", ("docs", f"docs_check_failed:{evidence}")
-
         result = publish.publish_docs(gh, repo_row, defect, patch, evidence, workdir)
         conn.execute(
             "INSERT INTO prs (repo, number, url, issue_number, branch, title, state, created_at,"

@@ -1,6 +1,7 @@
 """Git plumbing. Tokens never touch disk: auth goes through http.extraheader."""
 import base64
 import os
+import re
 import shutil
 import subprocess
 
@@ -72,11 +73,93 @@ def diff(root, base="HEAD"):
     return git(["diff", base], cwd=root).stdout
 
 
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def pad_hunks(patch, root):
+    """Give a hunk that ends on a changed line the trailing context it needs.
+
+    Models often write a hunk that stops right after the + or - line. git apply
+    refuses that when the file continues below, even though the change is
+    unambiguous. The lines are read from the real file, so nothing is invented.
+    """
+    lines = patch.splitlines()
+    out, i, cur = [], 0, None
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("+++ b/"):
+            cur = line[6:].strip()
+            out.append(line)
+            i += 1
+            continue
+        m = HUNK_RE.match(line)
+        if not m:
+            out.append(line)
+            i += 1
+            continue
+        old_start = int(m.group(1))
+        old_count = int(m.group(2) or 1)
+        new_start = int(m.group(3))
+        new_count = int(m.group(4) or 1)
+        i += 1
+        body = []
+        while i < len(lines) and not HUNK_RE.match(lines[i]) and not lines[i].startswith("diff --git"):
+            body.append(lines[i])
+            i += 1
+        def _count(lines, plus):
+            n = 0
+            for l in lines:
+                if l.startswith("\\"):
+                    continue
+                if plus and not l.startswith("+"):
+                    n += 1
+                elif not plus and not l.startswith("-"):
+                    n += 1
+            return n
+
+        tail = body[-1] if body else ""
+        if cur and tail[:1] in ("+", "-") and not tail.startswith(("+++", "---")):
+            text = ""
+            try:
+                with open(os.path.join(root, cur), "r", encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                text = ""
+            filelines = text.splitlines()
+            start = old_start + _count(body, plus=True) - 1
+            add = [" " + filelines[k] for k in range(start, min(start + 3, len(filelines)))]
+            if add:
+                body += add
+        old_count = _count(body, plus=True)
+        new_count = _count(body, plus=False)
+        out.append(f"@@ -{old_start},{old_count} +{new_start},{new_count} @@")
+        out.extend(body)
+    return "\n".join(out) + "\n"
+
+
 def apply_patch(root, patch, check_only=False):
-    args = ["apply", "--whitespace=fix"] + (["--check"] if check_only else []) + ["-"]
-    p = subprocess.run(["git", "apply", "--whitespace=fix"] + (["--check"] if check_only else []) + ["-"],
-                       cwd=root, input=patch, capture_output=True, text=True, timeout=120)
-    return p.returncode == 0, (p.stderr or p.stdout)[-800:]
+    """Apply a diff, tolerating the two formatting slips models make.
+
+    --recount recomputes @@ line counts from the body; pad_hunks supplies the
+    trailing context a hunk needs when it stops on a changed line. Both are
+    formatting, not the fix itself, and the caller still verifies the result.
+    """
+    last = ""
+    for body in (patch, pad_hunks(patch, root)):
+        for extra in (["--recount"], []):
+            args = ["apply"] + extra + ["--whitespace=fix"] + (["--check"] if check_only else []) + ["-"]
+            p = subprocess.run(["git"] + args, cwd=root, input=body, capture_output=True,
+                               text=True, timeout=120)
+            if p.returncode == 0:
+                return True, (p.stderr or p.stdout)[-800:]
+            last = (p.stderr or p.stdout)[-800:]
+    return False, last
+
+
+def reset_tree(root):
+    """Undo a trial patch inside our own clone."""
+    git(["checkout", "--", "."], cwd=root, check=False)
+    git(["clean", "-fd"], cwd=root, check=False)
 
 
 def push(root, remote_url, branch, token=None, force=False):
