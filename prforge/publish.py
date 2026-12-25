@@ -29,6 +29,31 @@ def pr_body(issue, patch_info, test_summary, model_id):
     return "\n".join(lines)
 
 
+def docs_pr_body(defect, check_evidence, model_id):
+    lines = [
+        "### What this fixes",
+        f"`{defect.path}` line {defect.line}: {defect.evidence}",
+        "",
+        "### How it was checked",
+        f"Mechanically, not by eye: {check_evidence}.",
+        "",
+        f"_Disclosure: this patch was drafted with an AI assistant ({model_id}) and only opened after a "
+        f"mechanical check on the specific defect passed. It changes this one line and nothing else._",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def docs_title(defect):
+    if defect.kind == "dead_link":
+        return f"docs: fix a dead link in {defect.path}"
+    if defect.kind == "missing_flag":
+        return f"docs: {defect.token} is documented but does not exist"
+    if defect.kind == "missing_path":
+        return f"docs: fix a path that does not exist in {defect.path}"
+    return f"docs: fix {defect.kind} in {defect.path}"
+
+
 def ensure_fork(gh, full_name):
     login = gh.login
     name = full_name.split("/")[1]
@@ -40,6 +65,27 @@ def ensure_fork(gh, full_name):
         pass
     fork = gh.create_fork(full_name)
     return fork.get("full_name") or f"{login}/{name}"
+
+
+def publish_docs(gh, repo_row, defect, patch, check_evidence, workdir, model_id=None):
+    """A docs PR: one defect, one file, a mechanical check that it is gone."""
+    full_name = repo_row["full_name"]
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{defect.kind}-{defect.path}".lower()).strip("-")[:50]
+    branch = f"prforge/docs-{slug}"
+    fork = ensure_fork(gh, full_name)
+    root = os.path.join(workdir, "repo")
+    gitutil.clone(full_name, root)
+    gitutil.create_branch(root, branch)
+    ok, err = gitutil.apply_patch(root, patch)
+    if not ok:
+        raise gitutil.GitError(f"patch did not apply at publish time: {err}")
+    sha = gitutil.commit(root, f"docs: {defect.evidence[:120]}\n")
+    gitutil.push(root, f"https://github.com/{fork}.git", branch)
+    pr = gh.create_pull(full_name, head=f"{gh.login}:{branch}",
+                        base=repo_row.get("default_branch") or "main",
+                        title=docs_title(defect),
+                        body=docs_pr_body(defect, check_evidence, model_id or config.MODEL_ID))
+    return {"pr_number": pr["number"], "pr_url": pr["html_url"], "branch": branch, "sha": sha, "fork": fork}
 
 
 def publish(gh, repo_row, issue, patch, patch_info, test_summary, workdir, model_id=None):

@@ -4,7 +4,7 @@ import os
 import random
 import time
 
-from . import config, db, fixgen, gitutil, issues as issue_mod, policy, pool, publish, verify
+from . import config, db, docs_lane, fixgen, gitutil, issues as issue_mod, policy, pool, publish, verify
 from .github import GitHub, GitHubError
 from .model import Model, ModelUnavailable
 
@@ -52,6 +52,81 @@ def _dir_size(path):
             except OSError:
                 pass
     return total
+
+
+DOCS_SYSTEM = """You are fixing one documentation defect in a real repository.
+
+Rules, all mandatory:
+- Change exactly the one thing described. Do not reformat, do not reorder, do not touch other lines.
+- Touch one file only, the file named in the request.
+- If a link is dead, replace it with the correct current URL if you know it with confidence; if you do not, remove the link and keep the sentence readable. Never invent a URL.
+- If a flag or path does not exist, remove the reference or correct it to what the code actually has.
+- Output exactly one unified diff inside a single ```diff fenced block, using a/ and b/ prefixes, and nothing else."""
+
+
+def _try_docs(conn, run_id, repo_row, gh, model, dry_run, log):
+    """Lane two: a documentation defect that a machine can check."""
+    name = repo_row["full_name"]
+    workdir = _workdir(run_id, name)
+    try:
+        pol = policy.analyze(policy.fetch_texts(gh, name))
+        if pol.ai != "ok":
+            conn.execute("UPDATE repos SET status='dropped', drop_reason=? WHERE full_name=?",
+                         (f"ai_policy:{pol.ai}", name))
+            return "dropped", ("policy", f"ai_policy:{pol.ai}")
+        if pol.needs_permission:
+            conn.execute("UPDATE repos SET status='dropped', drop_reason='claim_required' WHERE full_name=?",
+                         (name,))
+            return "dropped", ("policy", "claim_required")
+        _attempt(conn, run_id, name, None, "policy", "pass",
+                 f"ai={pol.ai} claim={pol.needs_permission} disclosure={pol.disclosure_required} :: "
+                 + " | ".join(pol.reasons)[:400])
+
+        root = os.path.join(workdir, "repo")
+        gitutil.clone(name, root, depth=1)
+        defects = docs_lane.find_defects(root, check_links=True, max_links=15)
+        if not defects:
+            return "dropped", ("docs", "no_mechanical_docs_defect")
+        defect = defects[0]
+        if dry_run:
+            return "dropped", ("docs", f"dry_run: {defect.kind} in {defect.path}:{defect.line}")
+
+        reply = model.chat([{"role": "system", "content": DOCS_SYSTEM},
+                            {"role": "user", "content": docs_lane.prompt_for(defect, root)}], max_tokens=2000)
+        patch, err = fixgen.parse_diff(reply)
+        if not patch:
+            return "dropped", ("docs", err or "no_diff")
+        ok, info = fixgen.check_diff(patch)
+        if not ok:
+            return "dropped", ("docs", f"diff_rejected:{info}")
+        touched = info.get("files") if isinstance(info, dict) else None
+        if not touched or len(touched) != 1 or touched[0] != defect.path:
+            return "dropped", ("docs", f"docs_fix_touched_wrong_files:{touched}")
+        if (info.get("added", 0) + info.get("removed", 0)) > 12:
+            return "dropped", ("docs", f"docs_fix_too_large:{info.get('added', 0) + info.get('removed', 0)}")
+        applied, err = gitutil.apply_patch(root, patch)
+        if not applied:
+            return "dropped", ("docs", f"apply_failed:{err[:160]}")
+        ok, evidence = docs_lane.verify_fix(root, defect)
+        if not ok:
+            return "dropped", ("docs", f"docs_check_failed:{evidence}")
+
+        result = publish.publish_docs(gh, repo_row, defect, patch, evidence, workdir)
+        conn.execute(
+            "INSERT INTO prs (repo, number, url, issue_number, branch, title, state, created_at,"
+            " last_checked_at) VALUES (?,?,?,?,?,?,'open',?,?)",
+            (name, result["pr_number"], result["pr_url"], None, result["branch"],
+             publish.docs_title(defect), db.now(), db.now()))
+        conn.execute("UPDATE repos SET prs_opened=prs_opened+1, last_used_at=? WHERE full_name=?",
+                     (db.now(), name))
+        result["test_summary"] = f"mechanical: {evidence}"
+        return "opened", ("opened", result)
+    except ModelUnavailable as e:
+        return "blocked", ("model", str(e)[:200])
+    except Exception as e:  # noqa: BLE001
+        return "dropped", ("error", f"{type(e).__name__}: {e}"[:200])
+    finally:
+        gitutil.cleanup(workdir)
 
 
 def _try_repo(conn, run_id, repo_row, gh, model, dry_run, log):
@@ -190,7 +265,8 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
         # repos that can actually yield a PR first, then by pool score
         # a repo that can yield a PR first, then smaller clones before bigger ones:
         # a suite that runs in a minute is what makes five a day possible
-        repos.sort(key=lambda r: (0 if (r["open_good_issues"] or 0) > 0 else 1,
+        # lane two first: a docs defect needs no suite, so it is what can scale
+        repos.sort(key=lambda r: (0 if (r.get("lane") or "code") == "docs" else 1,
                                   0 if (r["size_kb"] or 0) < 40000 else 1, -r["score"]))
         opened = dropped = 0
         log(f"daily run {run_id}: target={target} pool={len(repos)} already_used_today={len(used_today)}")
@@ -202,7 +278,10 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
             if name in used_today or not pool.cooldown_ok(repo_row):
                 continue
             attempt_started = time.time()
-            outcome, (stage, payload) = _try_repo(conn, run_id, repo_row, gh, model, dry_run, log)
+            if (repo_row.get("lane") or "code") == "docs":
+                outcome, (stage, payload) = _try_docs(conn, run_id, repo_row, gh, model, dry_run, log)
+            else:
+                outcome, (stage, payload) = _try_repo(conn, run_id, repo_row, gh, model, dry_run, log)
             if outcome == "opened":
                 _attempt(conn, run_id, name, payload.get("issue_number"), "opened", "opened", "pr_opened",
                          model=config.MODEL_ID, branch=payload["branch"],

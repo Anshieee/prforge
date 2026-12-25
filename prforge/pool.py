@@ -216,8 +216,12 @@ def assess(gh, full_name, counts):
     except GitHubError:
         root_listing = []
     verifiable, why = verify.verifiable_from_listing(root_listing)
-    if not verifiable:
-        return {"full_name": full_name, "status": "dropped", "drop_reason": f"not_verifiable:{why}"}
+    names = {e.get("name", "").lower() for e in root_listing if isinstance(e, dict)}
+    has_docs = any(n.startswith("readme") for n in names) or "docs" in names or "doc" in names
+    if not verifiable and not has_docs:
+        return {"full_name": full_name, "status": "dropped",
+                "drop_reason": f"not_verifiable:{why}_and_no_docs"}
+    lane = "code" if verifiable else "docs"
 
     has_ci = 0
     try:
@@ -256,6 +260,8 @@ def assess(gh, full_name, counts):
         "ai_policy": pol.ai,
         "needs_permission": 1 if pol.needs_permission else 0,
         "has_ci": has_ci,
+        "lane": lane,
+        "docs_ok": 1 if has_docs else 0,
         "score": _score(outside, total, len(good), has_ci, stars, meta.get("size") or 0),
         "status": "active",
         "drop_reason": None,

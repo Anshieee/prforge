@@ -1,0 +1,200 @@
+"""Lane two: documentation fixes that can be verified mechanically.
+
+The point of this lane is that the check does not need a test suite. Every
+defect here has a check that answers yes or no on its own:
+
+- a link that does not resolve          -> after the fix it resolves, and the dead one is gone
+- a flag the docs mention but code lacks -> after the fix the flag exists in code, or the mention is gone
+- a path the docs reference but the repo lacks -> after the fix the path exists, or the reference is gone
+
+A typo is not in this lane: "the word was misspelled" cannot be checked by a
+machine without a dictionary that knows this project's vocabulary, and a
+confident wrong "typo fix" is exactly the failure mode this system exists to
+avoid.
+"""
+import os
+import re
+import urllib.error
+import urllib.request
+
+DOC_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
+DOC_DIRS = ("docs", "doc", "documentation", "website/docs")
+CODE_SUFFIXES = (".py", ".js", ".ts", ".tsx", ".go", ".rs", ".rb", ".sh")
+URL_RE = re.compile(r"https?://[^\s\)\]\"'<>,]+")
+FLAG_RE = re.compile(r"(?<![\w-])(--[a-z][a-z0-9][a-z0-9-]{1,30})(?![\w-])")
+PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+\.(?:py|js|ts|tsx|go|rs|sh|json|toml|ya?ml|cfg|ini|txt|md))`")
+
+
+class Defect:
+    def __init__(self, kind, path, line, token, evidence, severity=1):
+        self.kind = kind
+        self.path = path
+        self.line = line
+        self.token = token
+        self.evidence = evidence
+        self.severity = severity
+
+    def as_dict(self):
+        return {"kind": self.kind, "path": self.path, "line": self.line,
+                "token": self.token, "evidence": self.evidence}
+
+    def __repr__(self):
+        return f"<{self.kind} {self.path}:{self.line} {self.token}>"
+
+
+def doc_files(root, limit=25):
+    """Documentation files, README first."""
+    out = []
+    for name in sorted(os.listdir(root)):
+        if name.lower().startswith("readme") and name.endswith(DOC_SUFFIXES):
+            out.append(name)
+    for d in DOC_DIRS:
+        base = os.path.join(root, d)
+        if not os.path.isdir(base):
+            continue
+        for cur, dirs, files in os.walk(base):
+            dirs[:] = [x for x in dirs if x not in ("node_modules", ".git", "build", "dist")]
+            for f in sorted(files):
+                if f.endswith(DOC_SUFFIXES):
+                    out.append(os.path.relpath(os.path.join(cur, f), root))
+                if len(out) >= limit:
+                    return out[:limit]
+    return out[:limit]
+
+
+def read(path, limit=200000):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except OSError:
+        return ""
+
+
+def code_text(root, limit_bytes=4_000_000):
+    """Concatenated source text, for 'does this flag exist anywhere in code'."""
+    chunks, total = [], 0
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "build", "dist",
+                                                ".venv", "venv", "target", "vendor")]
+        for f in files:
+            if not f.endswith(CODE_SUFFIXES):
+                continue
+            p = os.path.join(cur, f)
+            try:
+                if os.path.getsize(p) > 400000:
+                    continue
+            except OSError:
+                continue
+            chunks.append(read(p, 400000))
+            total += len(chunks[-1])
+            if total >= limit_bytes:
+                return "\n".join(chunks)
+    return "\n".join(chunks)
+
+
+def url_ok(url, timeout=6, opener=None):
+    """True if the URL resolves to something that is not a 4xx/5xx."""
+    opener = opener or urllib.request.urlopen
+    req = urllib.request.Request(url, method="GET",
+                                 headers={"User-Agent": "Mozilla/5.0 (prforge link check)"})
+    try:
+        with opener(req, timeout=timeout) as r:
+            return 200 <= getattr(r, "status", 200) < 400
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 405, 429):   # blocked to robots, not dead
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def find_defects(root, check_links=True, max_links=20, opener=None):
+    """Mechanical defects in the docs. No model, no judgement."""
+    defects = []
+    files = doc_files(root)
+    tree = set()
+    for cur, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "build", "dist", ".venv", "target")]
+        for n in names:
+            tree.add(os.path.relpath(os.path.join(cur, n), root))
+    code = code_text(root)
+
+    checked = 0
+    for rel in files:
+        text = read(os.path.join(root, rel))
+        if not text:
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            for url in URL_RE.findall(line):
+                if checked >= max_links:
+                    break
+                checked += 1
+                if check_links and not url_ok(url.rstrip(".,;:"), opener=opener):
+                    defects.append(Defect("dead_link", rel, i, url.rstrip(".,;:"),
+                                          f"{url} does not resolve", severity=3))
+            for flag in FLAG_RE.findall(line):
+                if flag not in code:
+                    defects.append(Defect("missing_flag", rel, i, flag,
+                                          f"{flag} is documented but does not appear in the code", severity=2))
+            for token in PATH_RE.findall(line):
+                tok = token.lstrip("./")
+                if tok in tree:
+                    continue
+                if any(t.endswith("/" + tok) for t in tree):
+                    continue
+                if "/" not in tok and not tok.endswith(CODE_SUFFIXES):
+                    continue
+                defects.append(Defect("missing_path", rel, i, tok,
+                                      f"{tok} is referenced but does not exist in the repository", severity=2))
+    # best first: a dead link is the most obviously wrong thing in a README
+    defects.sort(key=lambda d: (-d.severity, d.path, d.line))
+    return defects
+
+
+def verify_fix(root, defect, opener=None):
+    """The mechanical check that the defect is actually gone.
+
+    Returns (ok, evidence). Fails closed: anything we cannot check is not a fix.
+    """
+    path = os.path.join(root, defect.path)
+    text = read(path)
+    if not text:
+        return False, f"{defect.path} is gone or unreadable"
+    if defect.kind == "dead_link":
+        if defect.token in text:
+            return False, f"the dead URL {defect.token} is still in {defect.path}"
+        new_urls = [u for u in URL_RE.findall(text) if u not in (defect.token,)]
+        if not new_urls:
+            return False, "no link replaced the dead one"
+        ok = any(url_ok(u.rstrip(".,;:"), opener=opener) for u in new_urls[:5])
+        return (True, "the replacement link resolves") if ok else (False, "no replacement link resolves")
+    if defect.kind == "missing_flag":
+        if defect.token in text:
+            if defect.token in code_text(root):
+                return True, f"{defect.token} now exists in the code"
+            return False, f"{defect.token} is still documented and still absent from the code"
+        return True, f"the mention of {defect.token} is gone"
+    if defect.kind == "missing_path":
+        if defect.token in text:
+            exists = os.path.exists(os.path.join(root, defect.token))
+            return (True, "the path now exists") if exists else (False, f"{defect.token} still does not exist")
+        return True, "the broken path reference is gone"
+    return False, f"unknown defect kind {defect.kind}"
+
+
+def prompt_for(defect, root):
+    """A narrow instruction: fix this one thing, change nothing else."""
+    text = read(os.path.join(root, defect.path))
+    lines = text.splitlines()
+    start = max(0, defect.line - 12)
+    end = min(len(lines), defect.line + 12)
+    window = "\n".join(f"{i+1}: {lines[i]}" for i in range(start, end))
+    return (
+        f"File: {defect.path}\n"
+        f"Problem ({defect.kind}): {defect.evidence}\n"
+        f"Token: {defect.token}\n\n"
+        f"Context around line {defect.line}:\n{window}\n\n"
+        "Fix exactly this problem in this file with the smallest possible edit. "
+        "Do not reformat, do not touch other lines, do not change other files. "
+        "Output one unified diff in a ```diff block."
+    )

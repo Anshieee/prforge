@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS repos (
   top_author_share REAL DEFAULT 0,
   first_timers INTEGER DEFAULT 0,
   open_good_issues INTEGER DEFAULT 0,
+  lane TEXT DEFAULT 'code',
+  docs_ok INTEGER DEFAULT 0,
   ai_policy TEXT DEFAULT 'unknown',      -- ok | ban | unknown
   needs_permission INTEGER DEFAULT 0,    -- rules require claiming/approval first
   has_ci INTEGER DEFAULT 0,
@@ -140,6 +142,8 @@ MIGRATIONS = {
     "repos": {
         "test_failures": "INTEGER DEFAULT 0",
         "size_kb": "INTEGER DEFAULT 0",
+        "lane": "TEXT DEFAULT 'code'",
+        "docs_ok": "INTEGER DEFAULT 0",
         "outside_authors": "INTEGER DEFAULT 0",
         "top_author_share": "REAL DEFAULT 0",
         "first_timers": "INTEGER DEFAULT 0",
