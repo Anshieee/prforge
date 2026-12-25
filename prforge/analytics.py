@@ -13,6 +13,8 @@ h1{font-size:18px;margin:0;font-weight:600;letter-spacing:.2px}
 .sub{color:var(--dim);font-size:12px}
 main{padding:18px 24px 60px;max-width:1200px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:22px}
+@media (max-width:640px){main{padding:12px 10px 40px}header{padding:14px 12px 6px}table{font-size:12px}
+.grid{grid-template-columns:repeat(2,1fr)}h1{font-size:16px}}
 .k{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .k .v{font-size:26px;font-weight:600;line-height:1.1}
 .k .l{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-top:4px}
@@ -106,7 +108,9 @@ def _link(url, text):
 
 def render(conn, today=None):
     s = collect(conn, today)
-    parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>prforge</title>"
+    parts = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+             f"<meta name='viewport' content='width=device-width, initial-scale=1'>"
+             f"<title>prforge</title>"
              f"<meta http-equiv='refresh' content='300'><style>{CSS}</style></head><body>"]
     parts.append(f"<header><h1>prforge - daily PR automation</h1>"
                  f"<div class='sub'>generated {html.escape(s['generated_at'][:19])} - "

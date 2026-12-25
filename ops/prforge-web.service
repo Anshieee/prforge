@@ -7,7 +7,8 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/prforge
 Environment=PRFORGE_ROOT=/home/ubuntu/prforge
-ExecStart=/usr/bin/python3 -m prforge.cli serve --host 100.100.89.90 --port 4444
+# bound to loopback: the tailnet reaches it through `tailscale serve` (https, tailnet only)
+ExecStart=/usr/bin/python3 -m prforge.cli serve --host 127.0.0.1 --port 4444
 Restart=always
 RestartSec=5
 MemoryMax=256M
