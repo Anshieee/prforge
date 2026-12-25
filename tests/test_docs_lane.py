@@ -148,3 +148,72 @@ class VerifyFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FalsePositiveTests(unittest.TestCase):
+    """A wrong 'missing flag' is exactly the plausible-but-wrong PR we must not open."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        _write(self.root / "tool.py", "p.add_argument('--verbose')\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_pip_flag_in_install_line_is_ignored(self):
+        _write(self.root / "README.md", "```\npip install -e . --no-deps\n```\n")
+        self.assertEqual(docs_lane.find_defects(str(self.root), check_links=False), [])
+
+    def test_npm_flag_in_install_line_is_ignored(self):
+        _write(self.root / "README.md", "Run `npm install --save-dev thing` first.\n")
+        self.assertEqual(docs_lane.find_defects(str(self.root), check_links=False), [])
+
+    def test_universal_flag_is_ignored(self):
+        _write(self.root / "README.md", "See `tool --version` for the build.\n")
+        self.assertEqual(docs_lane.find_defects(str(self.root), check_links=False), [])
+
+    def test_project_flag_on_a_normal_line_is_still_flagged(self):
+        _write(self.root / "README.md", "Run `tool --frobnicate` to start.\n")
+        defects = docs_lane.find_defects(str(self.root), check_links=False)
+        self.assertEqual([d.kind for d in defects], ["missing_flag"])
+
+    def test_badge_urls_are_not_checked(self):
+        _write(self.root / "README.md", "![build](https://img.shields.io/badge/x-y-red)\n")
+        self.assertEqual(docs_lane.find_defects(str(self.root), opener=FakeOpener()), [])
+
+    def test_non_ascii_urls_are_skipped(self):
+        _write(self.root / "README.md", "![badge](https://img.shields.io/badge/privacy-crimson)\n")
+        self.assertEqual(docs_lane.find_defects(str(self.root), opener=FakeOpener()), [])
+
+
+class NoiseUrlTests(unittest.TestCase):
+    def test_github_stargazers_page_is_not_a_dead_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "README.md", "[stars](https://github.com/o/r/stargazers)\n")
+            self.assertEqual(docs_lane.find_defects(d, opener=FakeOpener()), [])
+
+    def test_a_link_must_fail_twice_before_being_reported(self):
+        class Flaky:
+            def __init__(self):
+                self.calls = 0
+
+            def __call__(self, req, timeout=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise OSError("transient")
+
+                class R:
+                    status = 200
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *a):
+                        return False
+
+                return R()
+
+        with tempfile.TemporaryDirectory() as d:
+            _write(Path(d) / "README.md", "[docs](https://flaky.test/x)\n")
+            self.assertEqual(docs_lane.find_defects(d, opener=Flaky()), [])

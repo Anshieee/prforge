@@ -42,6 +42,37 @@ class Defect:
         return f"<{self.kind} {self.path}:{self.line} {self.token}>"
 
 
+# A flag on a line that invokes pip, npm or docker belongs to that tool, not to
+# the project. Reporting it as a missing project flag is a false positive that
+# would waste a maintainer's time, which is the one thing this system must not do.
+EXTERNAL_TOOL_RE = re.compile(
+    r"\b(pip3?|npm|npx|yarn|pnpm|poetry|conda|cargo|rustup|docker|podman|apt|apt-get|brew|"
+    r"git|go get|go install|make|curl|wget|sudo|systemctl|kubectl|helm|terraform)\b", re.I)
+
+UNIVERSAL_FLAGS = {
+    "--help", "--version", "--verbose", "--quiet", "--debug", "--force", "--yes", "--dry-run",
+    "--upgrade", "--no-deps", "--user", "--global", "--save", "--save-dev", "--dev", "--prod",
+    "--recursive", "--editable", "--no-cache", "--no-input", "--pre", "--index-url", "--target",
+    "--prefix", "--config", "--silent", "--frozen", "--locked", "--all-extras", "--no-install",
+}
+
+BADGE_HOSTS = ("img.shields.io", "shields.io", "badgen.net", "badge.fury.io", "codecov.io",
+               "coveralls.io", "travis-ci.org", "travis-ci.com", "circleci.com", "app.codacy.com",
+               "api.codeclimate.com", "deps.rs", "badge.wtf", "opencollective.com")
+
+
+# GitHub renders these for humans and answers 404 to plain clients, so they are
+# not evidence of a broken link.
+NOISE_PATHS = ("/stargazers", "/forks", "/watchers", "/network", "/graphs", "/pulse", "/community")
+
+
+def _is_badge(url):
+    low = url.lower()
+    if any(h in low for h in BADGE_HOSTS) or "/badge" in low:
+        return True
+    return "github.com/" in low and any(p in low for p in NOISE_PATHS)
+
+
 def doc_files(root, limit=25):
     """Documentation files, README first."""
     out = []
@@ -129,10 +160,16 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
                 if checked >= max_links:
                     break
                 checked += 1
-                if check_links and not url_ok(url.rstrip(".,;:"), opener=opener):
-                    defects.append(Defect("dead_link", rel, i, url.rstrip(".,;:"),
-                                          f"{url} does not resolve", severity=3))
+                clean = url.rstrip(".,;:")
+                if _is_badge(clean) or any(ord(ch) > 127 for ch in clean):
+                    continue
+                if check_links and not url_ok(clean, opener=opener) and not url_ok(clean, opener=opener):
+                    defects.append(Defect("dead_link", rel, i, clean,
+                                          f"{clean} does not resolve", severity=3))
+            external = bool(EXTERNAL_TOOL_RE.search(line))
             for flag in FLAG_RE.findall(line):
+                if external or flag in UNIVERSAL_FLAGS:
+                    continue
                 if flag not in code:
                     defects.append(Defect("missing_flag", rel, i, flag,
                                           f"{flag} is documented but does not appear in the code", severity=2))

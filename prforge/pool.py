@@ -301,9 +301,13 @@ def refresh(gh, days=30, limit=None, workers=8, log=print, budget=260):
         # only policy/structure drops are permanent; transient errors get another look
         # not permanent: transient errors, and drops that were only about our own
         # environment (a language whose toolchain was missing at the time)
+        # not permanent: transient errors, drops that were only about our own
+        # environment, and repos that failed the old suite-only rule but can
+        # still carry a mechanically verified docs fix
         blocked = {r["full_name"] for r in conn.execute(
             "SELECT full_name FROM repos WHERE status='dropped'"
-            " AND drop_reason NOT LIKE 'error:%' AND drop_reason NOT LIKE 'language:%'")}
+            " AND drop_reason NOT LIKE 'error:%' AND drop_reason NOT LIKE 'language:%'"
+            " AND drop_reason NOT LIKE 'not_verifiable%'")}
 
     already_open = set()
     try:
