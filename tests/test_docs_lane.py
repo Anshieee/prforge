@@ -281,6 +281,11 @@ class RelativeLinkTests(unittest.TestCase):
         _write(self.root / "docs" / "guide.md", "# Guide\n")
         self.assertEqual(self._defects(), [])
 
+    def test_link_that_climbs_out_of_the_repo_is_ignored(self):
+        # ../../releases/tag is written for GitHub's web view, not a file path
+        _write(self.root / "README.md", "See [releases](../../releases/tag/v1).\n")
+        self.assertEqual(self._defects(), [])
+
     def test_link_with_template_or_url_is_ignored(self):
         _write(self.root / "README.md", "[a]({{ site.url }}/x.md) [b](https://x.test/y.md)\n")
         self.assertEqual(self._defects(), [])

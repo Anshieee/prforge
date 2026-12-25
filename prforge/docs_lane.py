@@ -95,7 +95,7 @@ def _is_badge(url):
     return "github.com/" in low and any(p in low for p in NOISE_PATHS)
 
 
-def doc_files(root, limit=25):
+def doc_files(root, limit=40):
     """Documentation files, README first."""
     out = []
     for name in sorted(os.listdir(root)):
@@ -214,7 +214,7 @@ def url_ok(url, timeout=6, opener=None):
         return False
 
 
-def find_defects(root, check_links=True, max_links=20, opener=None):
+def find_defects(root, check_links=True, max_links=25, opener=None):
     """Mechanical defects in the docs. No model, no judgement."""
     defects = []
     files = doc_files(root)
@@ -264,6 +264,10 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
                 if not clean_path:
                     continue
                 resolved = os.path.normpath(os.path.join(os.path.dirname(rel), clean_path))
+                if resolved.startswith(".."):
+                    # a link that climbs out of the repo is written for GitHub's web
+                    # view (../../releases/tag), not a file in the tree: not our call
+                    continue
                 if resolved in tree or clean_path in tree:
                     if frag and not SKIP_FRAGMENTS.match(frag):
                         other = read(os.path.join(root, resolved)) or read(os.path.join(root, clean_path))
