@@ -63,6 +63,15 @@ class QualitySplitTests(unittest.TestCase):
         self.assertIn("## right and wrong, per run", text)
         self.assertIn("50% wrong", text)
 
+    def test_a_killed_run_is_not_left_running_for_days(self):
+        from prforge import analytics
+        with db.connect(self.db_path) as conn:
+            conn.execute("INSERT INTO runs (kind, started_at, target, status) VALUES ('daily',?,?,?)",
+                         ("2026-12-24T01:00:00+0000", 10, "running"))
+            analytics.collect(conn)
+            row = conn.execute("SELECT status FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(row["status"], "interrupted")
+
     def test_the_page_carries_the_split(self):
         from prforge import analytics
         self._seed()

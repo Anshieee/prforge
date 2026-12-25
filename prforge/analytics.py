@@ -38,6 +38,11 @@ def _q(conn, sql, args=()):
 
 def collect(conn, today=None):
     today = today or dt.date.today().isoformat()
+    # a run killed mid-flight never wrote its finish; say so rather than
+    # showing "running" for days
+    cutoff = (dt.datetime.now() - dt.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S")
+    conn.execute("UPDATE runs SET status='interrupted', finished_at=COALESCE(finished_at, ?)"
+                 " WHERE status='running' AND started_at < ?", (db.now(), cutoff))
     t0 = today + "T00:00"
     s = {}
     s["generated_at"] = db.now()
