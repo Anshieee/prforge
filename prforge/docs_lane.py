@@ -260,7 +260,9 @@ def find_defects(root, check_links=True, max_links=25, opener=None):
                                               f"the anchor #{frag} does not match any heading in {rel}",
                                               severity=3, line_text=line))
                     continue
-                clean_path = urllib.parse.unquote(path_part).split("?")[0].lstrip("./")
+                clean_path = urllib.parse.unquote(path_part).split("?")[0]
+                if clean_path.startswith("./"):
+                    clean_path = clean_path[2:]
                 if not clean_path:
                     continue
                 resolved = os.path.normpath(os.path.join(os.path.dirname(rel), clean_path))
@@ -350,7 +352,9 @@ def verify_fix(root, defect, opener=None):
             return True, "the dead link was removed and the sentence kept"
         return False, "no replacement link resolves and the sentence is gone"
     if defect.kind == "dead_rel_link":
-        target = urllib.parse.unquote(defect.token).split("#")[0].split("?")[0].lstrip("./")
+        target = urllib.parse.unquote(defect.token).split("#")[0].split("?")[0]
+        if target.startswith("./"):
+            target = target[2:]
         resolved = os.path.normpath(os.path.join(os.path.dirname(defect.path), target))
         if os.path.exists(os.path.join(root, resolved)):
             return True, "the link now points at a file that exists"
