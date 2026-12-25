@@ -153,8 +153,15 @@ def _env(spec, workdir=""):
     env["CI"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PIP_NO_INPUT"] = "1"
+    prefixes = []
     if spec.get("path_prefix"):
-        env["PATH"] = spec["path_prefix"] + os.pathsep + env.get("PATH", "")
+        prefixes.append(spec["path_prefix"])
+    if spec.get("kind") == "go":
+        prefixes.append(os.path.dirname(GO_BIN))
+    if spec.get("kind") == "rust":
+        prefixes.append(os.path.dirname(CARGO_BIN))
+    if prefixes:
+        env["PATH"] = os.pathsep.join(prefixes) + os.pathsep + env.get("PATH", "")
     return env
 
 
