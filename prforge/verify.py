@@ -214,6 +214,7 @@ def _env(spec, workdir=""):
     env["CI"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PIP_NO_INPUT"] = "1"
+    env["PIP_NO_CACHE_DIR"] = "1"   # no pip cache on the disk: the venv is thrown away anyway
     prefixes = []
     if spec.get("path_prefix"):
         prefixes.append(spec["path_prefix"])

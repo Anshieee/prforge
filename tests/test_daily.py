@@ -87,6 +87,38 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class DiskGuardTests(DailyLoopTests):
+    def _seed(self, n=3):
+        with db.connect(self.db_path) as conn:
+            for i in range(n):
+                conn.execute(
+                    "INSERT INTO repos (full_name, status, score, lane, size_kb, added_at)"
+                    " VALUES (?,?,?,?,?,?)",
+                    (f"o/r{i}", "active", 1.0, "docs", 100, db.now()))
+
+    def test_run_stops_starting_candidates_when_disk_is_low(self):
+        self._seed()
+        with mock.patch.object(daily, "free_bytes", return_value=1024 ** 3), \
+             mock.patch.object(config, "MIN_FREE_BYTES", 3 * 1024 ** 3):
+            result = daily.run_daily(target=5, gh=FakeGH(), model=FakeModel(ok=True),
+                                     db_path=self.db_path, log=lambda *a: None)
+        self.assertEqual(result["opened"], 0)
+        with db.connect(self.db_path) as conn:
+            run = conn.execute("SELECT note FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIn("free space", run["note"])
+
+    def test_a_run_with_space_starts_candidates(self):
+        self._seed()
+        with mock.patch.object(daily, "free_bytes", return_value=50 * 1024 ** 3):
+            daily.run_daily(target=5, gh=FakeGH(), model=FakeModel(ok=True),
+                            db_path=self.db_path, log=lambda *a: None)
+        with db.connect(self.db_path) as conn:
+            run = conn.execute("SELECT note FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+            attempts = conn.execute("SELECT count(*) FROM attempts").fetchone()[0]
+        self.assertNotIn("free space", run["note"])
+        self.assertGreater(attempts, 0)
+
+
 class StagedRolloutTests(DailyLoopTests):
     def test_first_run_is_capped_to_the_first_batch(self):
         daily.run_daily(target=50, gh=FakeGH(), model=FakeModel(ok=True),

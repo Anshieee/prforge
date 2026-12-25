@@ -3,12 +3,21 @@ import datetime as dt
 import json
 import os
 import random
+import shutil
 import threading
 import time
 
 from . import config, db, docs_lane, fixgen, gitutil, issues as issue_mod, policy, pool, publish, verify
 from .github import GitHub, GitHubError
 from .model import Model, ModelUnavailable
+
+
+def free_bytes(path=None):
+    """Free space where the work trees live."""
+    try:
+        return shutil.disk_usage(str(path or config.ROOT)).free
+    except OSError:
+        return None
 
 
 def _attempt(conn, run_id, repo, issue_number, stage, outcome, reason="", **kw):
@@ -299,13 +308,20 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
 
         queue = [r for r in repos
                  if r["full_name"] not in used_today and pool.cooldown_ok(r)]
-        state = {"opened": 0, "dropped": 0, "stop": False}
+        state = {"opened": 0, "dropped": 0, "stop": False, "disk_stop": False}
         lock = threading.Lock()
 
         def worker(slot):
             while True:
                 with lock:
                     if state["stop"] or state["opened"] >= target or time.time() > deadline or not queue:
+                        return
+                    free = free_bytes()
+                    if free is not None and free < config.MIN_FREE_BYTES:
+                        state["stop"] = True
+                        state["disk_stop"] = True
+                        log(f"STOP: {free / 1024 ** 3:.2f} GB free, below the "
+                            f"{config.MIN_FREE_BYTES / 1024 ** 3:.0f} GB floor; not starting another candidate")
                         return
                     repo_row = queue.pop(0)
                 name = repo_row["full_name"]
@@ -356,6 +372,10 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
             db.event(conn, "staged_batch_ready",
                      f"run {run_id} opened {opened}; review before promoting to {config.DAILY_TARGET}")
             log(f"STAGED: {opened} PRs opened for review; promotion is `prforge.cli promote`")
+        if state.get("disk_stop"):
+            conn.execute("UPDATE runs SET note=? WHERE id=?",
+                         ("stopped early: free space fell below the floor", run_id))
+            db.event(conn, "run_disk_stop", f"run {run_id} stopped: free space below the floor")
         status = "ok" if opened >= target else ("partial" if opened else "empty")
         conn.execute("UPDATE runs SET finished_at=?, opened=?, dropped=?, status=? WHERE id=?",
                      (db.now(), opened, dropped, status, run_id))
