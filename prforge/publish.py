@@ -56,6 +56,10 @@ def _unique(branch, root):
 def docs_title(defect):
     if defect.kind == "dead_link":
         return f"docs: fix a dead link in {defect.path}"
+    if defect.kind == "dead_rel_link":
+        return f"docs: fix a link to a file that does not exist in {defect.path}"
+    if defect.kind == "bad_anchor":
+        return f"docs: fix an anchor that matches no heading in {defect.path}"
     if defect.kind == "missing_flag":
         return f"docs: {defect.token} is documented but does not exist"
     if defect.kind == "missing_path":

@@ -16,6 +16,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DOC_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
@@ -24,6 +25,25 @@ CODE_SUFFIXES = (".py", ".js", ".ts", ".tsx", ".go", ".rs", ".rb", ".sh")
 URL_RE = re.compile(r"https?://[^\s\)\]\"'<>,]+")
 FLAG_RE = re.compile(r"(?<![\w-])(--[a-z][a-z0-9][a-z0-9-]{1,30})(?![\w-])")
 PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+\.(?:py|js|ts|tsx|go|rs|sh|json|toml|ya?ml|cfg|ini|txt|md))`")
+MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
+SKIP_FRAGMENTS = re.compile(r"^(L\d+|readme|top|toc)$", re.I)
+
+
+def slugify(heading):
+    """GitHub's heading anchor: lower case, punctuation dropped, spaces to dashes."""
+    text = re.sub(r"[`*_~]", "", heading or "").strip().lower()
+    text = re.sub(r"[^a-z0-9 \-]", "", text)
+    return re.sub(r"\s+", "-", text).strip("-")
+
+
+def anchors(text):
+    out = set()
+    for line in (text or "").splitlines():
+        m = HEADING_RE.match(line)
+        if m:
+            out.add(slugify(m.group(1)))
+    return out
 
 
 class Defect:
@@ -228,6 +248,41 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
                                           line_text=line))
                     found_dead = True
                     break
+            for target in MD_LINK_RE.findall(line):
+                if target.startswith(("http://", "https://", "mailto:", "//", "#!")):
+                    continue
+                if any(ch in target for ch in "{}<>$"):
+                    continue
+                path_part, _, frag = target.partition("#")
+                if not path_part:      # same-file anchor
+                    if frag and not SKIP_FRAGMENTS.match(frag) and slugify(frag) not in anchors(text):
+                        defects.append(Defect("bad_anchor", rel, i, "#" + frag,
+                                              f"the anchor #{frag} does not match any heading in {rel}",
+                                              severity=3, line_text=line))
+                    continue
+                clean_path = urllib.parse.unquote(path_part).split("?")[0].lstrip("./")
+                if not clean_path:
+                    continue
+                resolved = os.path.normpath(os.path.join(os.path.dirname(rel), clean_path))
+                if resolved in tree or clean_path in tree:
+                    if frag and not SKIP_FRAGMENTS.match(frag):
+                        other = read(os.path.join(root, resolved)) or read(os.path.join(root, clean_path))
+                        if other and slugify(frag) not in anchors(other):
+                            defects.append(Defect("bad_anchor", rel, i, clean_path + "#" + frag,
+                                                  f"the anchor #{frag} does not match any heading in {clean_path}",
+                                                  severity=3, line_text=line))
+                    continue
+                # the file it points at is not in the repo at that path; only report it
+                # when the name exists nowhere, so a generated or moved-but-present file
+                # is never called broken
+                base_name = os.path.basename(clean_path)
+                if base_name and not any(t.endswith("/" + base_name) or t == base_name for t in tree):
+                    defects.append(Defect("dead_rel_link", rel, i, path_part,
+                                          f"the link target {path_part} does not exist in the repository",
+                                          severity=3, line_text=line))
+                    found_dead = True
+                    break
+
             external = bool(EXTERNAL_TOOL_RE.search(line))
             own_cli = any(re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", line) for n in names)
             for flag in FLAG_RE.findall(line):
@@ -255,6 +310,7 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
 
 def _plain(text):
     text = URL_RE.sub(" ", text or "")
+    text = re.sub(r"\]\([^)]*\)", "]", text)   # drop link targets, keep the words
     text = re.sub(r"[`*_\[\]()<>|#]", " ", text)
     return " ".join(text.split())
 
@@ -289,6 +345,28 @@ def verify_fix(root, defect, opener=None):
         if sentence_survives(defect.line_text, text):
             return True, "the dead link was removed and the sentence kept"
         return False, "no replacement link resolves and the sentence is gone"
+    if defect.kind == "dead_rel_link":
+        target = urllib.parse.unquote(defect.token).split("#")[0].split("?")[0].lstrip("./")
+        resolved = os.path.normpath(os.path.join(os.path.dirname(defect.path), target))
+        if os.path.exists(os.path.join(root, resolved)):
+            return True, "the link now points at a file that exists"
+        if defect.token in text:
+            return False, f"the dead link {defect.token} is still in {defect.path}"
+        if sentence_survives(defect.line_text, text):
+            return True, "the dead link was removed and the sentence kept"
+        return False, "the link is gone but the target still does not exist and the sentence went with it"
+    if defect.kind == "bad_anchor":
+        path_part, _, frag = defect.token.partition("#")
+        target_file = path_part or defect.path
+        resolved = os.path.normpath(os.path.join(os.path.dirname(defect.path), target_file))
+        body = read(os.path.join(root, resolved)) or read(os.path.join(root, target_file))
+        if not body:
+            return False, f"{target_file} is gone or unreadable"
+        if defect.token in text:
+            if slugify(frag) in anchors(body) or any(a.startswith(slugify(frag)) for a in anchors(body)):
+                return True, f"the anchor #{frag} now matches a heading"
+            return False, f"the anchor #{frag} still matches no heading in {target_file}"
+        return True, "the broken anchor is gone"
     if defect.kind == "missing_flag":
         if defect.token in text:
             if defect.token in code_text(root):

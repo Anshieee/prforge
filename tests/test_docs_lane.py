@@ -252,3 +252,84 @@ class NoiseUrlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _write(Path(d) / "README.md", "[docs](https://flaky.test/x)\n")
             self.assertEqual(docs_lane.find_defects(d, opener=Flaky()), [])
+
+class RelativeLinkTests(unittest.TestCase):
+    """A link to a file that is not in the repo is a defect a machine can see."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _defects(self):
+        return docs_lane.find_defects(str(self.root), check_links=False)
+
+    def test_relative_link_to_missing_file_is_found(self):
+        _write(self.root / "README.md", "See [the guide](docs/guide.md) for details.\n")
+        kinds = [(d.kind, d.token) for d in self._defects()]
+        self.assertEqual(kinds, [("dead_rel_link", "docs/guide.md")])
+
+    def test_relative_link_that_exists_is_fine(self):
+        _write(self.root / "README.md", "See [the guide](docs/guide.md) for details.\n")
+        _write(self.root / "docs" / "guide.md", "# Guide\n")
+        self.assertEqual(self._defects(), [])
+
+    def test_a_file_that_moved_but_is_still_there_is_not_called_broken(self):
+        _write(self.root / "README.md", "See [the guide](old/guide.md).\n")
+        _write(self.root / "docs" / "guide.md", "# Guide\n")
+        self.assertEqual(self._defects(), [])
+
+    def test_link_with_template_or_url_is_ignored(self):
+        _write(self.root / "README.md", "[a]({{ site.url }}/x.md) [b](https://x.test/y.md)\n")
+        self.assertEqual(self._defects(), [])
+
+    def test_dead_relative_link_fixed_when_the_target_appears(self):
+        _write(self.root / "README.md", "See [the guide](docs/guide.md) for details.\n")
+        d = docs_lane.Defect("dead_rel_link", "README.md", 1, "docs/guide.md", "missing",
+                             line_text="See [the guide](docs/guide.md) for details.")
+        ok, _ = docs_lane.verify_fix(str(self.root), d)
+        self.assertFalse(ok)
+        _write(self.root / "docs" / "guide.md", "# Guide\n")
+        ok, why = docs_lane.verify_fix(str(self.root), d)
+        self.assertTrue(ok, why)
+
+    def test_dead_relative_link_fixed_when_removed_and_sentence_kept(self):
+        _write(self.root / "README.md", "See the guide in the docs folder for details.\n")
+        d = docs_lane.Defect("dead_rel_link", "README.md", 1, "docs/guide.md", "missing",
+                             line_text="See [the guide](docs/guide.md) in the docs folder for details.")
+        ok, why = docs_lane.verify_fix(str(self.root), d)
+        self.assertTrue(ok, why)
+
+    def test_anchor_that_matches_no_heading_is_found(self):
+        _write(self.root / "README.md", "# Install\n\nSee [setup](#instal).\n")
+        kinds = [(d.kind, d.token) for d in self._defects()]
+        self.assertEqual(kinds, [("bad_anchor", "#instal")])
+
+    def test_anchor_that_matches_a_heading_is_fine(self):
+        _write(self.root / "README.md", "# Install\n\nSee [setup](#install).\n")
+        self.assertEqual(self._defects(), [])
+
+    def test_anchor_across_files_is_checked(self):
+        _write(self.root / "README.md", "See [x](docs/guide.md#setup-steps).\n")
+        _write(self.root / "docs" / "guide.md", "# Setup\n")
+        kinds = [(d.kind, d.token) for d in self._defects()]
+        self.assertEqual(kinds, [("bad_anchor", "docs/guide.md#setup-steps")])
+
+    def test_anchor_fixed_when_heading_added(self):
+        _write(self.root / "README.md", "# Install\n\nSee [setup](#setup).\n")
+        d = docs_lane.Defect("bad_anchor", "README.md", 3, "#setup", "no heading",
+                             line_text="See [setup](#setup).")
+        ok, _ = docs_lane.verify_fix(str(self.root), d)
+        self.assertFalse(ok)
+        _write(self.root / "README.md", "# Install\n\n## Setup\n\nSee [setup](#setup).\n")
+        ok, why = docs_lane.verify_fix(str(self.root), d)
+        self.assertTrue(ok, why)
+
+    def test_anchor_fixed_when_the_link_goes(self):
+        _write(self.root / "README.md", "# Install\n\nSee the setup section.\n")
+        d = docs_lane.Defect("bad_anchor", "README.md", 3, "#setup", "no heading",
+                             line_text="See [setup](#setup).")
+        ok, why = docs_lane.verify_fix(str(self.root), d)
+        self.assertTrue(ok, why)
