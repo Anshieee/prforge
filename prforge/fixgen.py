@@ -89,13 +89,34 @@ def parse_diff(reply):
             return reply, None
         return None, "no_diff_in_reply"
     patch = max(blocks, key=len).strip() + "\n"
-    if "diff --git" not in patch:
+    return normalize(patch)
+
+
+def normalize(patch):
+    """Accept a bare ---/+++ hunk: git apply does, and models write them often."""
+    if "diff --git" in patch:
+        return patch, None
+    lines = patch.splitlines()
+    minus = next((l for l in lines if l.startswith("--- ")), None)
+    plus = next((l for l in lines if l.startswith("+++ ")), None)
+    if not minus or not plus:
         return None, "diff_missing_header"
-    return patch, None
+    old = minus[4:].split("\t")[0].strip()
+    new = plus[4:].split("\t")[0].strip()
+    if old.startswith("a/"):
+        old = old[2:]
+    if new.startswith("b/"):
+        new = new[2:]
+    return f"diff --git a/{old} b/{new}\n" + patch, None
 
 
-def check_diff(patch):
-    """Refuse patches that touch things a small fix must not touch."""
+def check_diff(patch, allow_deletions=False):
+    """Refuse patches that touch things a small fix must not touch.
+
+    allow_deletions: a docs fix may legitimately only delete (a dead link, a
+    flag that no longer exists). The caller still has to verify the defect is
+    gone; this only stops the guard from rejecting a pure deletion.
+    """
     files, added, removed = [], 0, 0
     for line in patch.splitlines():
         if line.startswith("+++ b/"):
@@ -114,7 +135,7 @@ def check_diff(patch):
         for pat in FORBIDDEN_PATHS:
             if re.search(pat, f):
                 return False, f"forbidden_path:{f}"
-    if added == 0:
+    if added == 0 and not (allow_deletions and removed):
         return False, "no_additions"
     # a fix that only deletes test assertions is not a fix
     test_files = [f for f in files if re.search(r"(^|/)(tests?|spec)/|(_test\.|\.test\.|test_)", f)]

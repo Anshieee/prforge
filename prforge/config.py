@@ -36,6 +36,8 @@ DAILY_TARGET = int(os.environ.get("DAILY_TARGET", "50"))
 # The gate has never opened a real PR, so the first unblocked run is capped.
 # Promotion to the full target is an explicit, recorded decision.
 FIRST_BATCH_SIZE = int(os.environ.get("FIRST_BATCH_SIZE", "5"))
+# Parallel workers on the VM. Three is the ceiling: two OCPUs, and a shared box.
+MAX_WORKERS = max(1, min(3, int(os.environ.get("MAX_WORKERS", "3"))))
 MAX_PER_REPO_COOLDOWN_DAYS = int(os.environ.get("MAX_PER_REPO_COOLDOWN_DAYS", "21"))
 POOL_MIN_SIZE = int(os.environ.get("POOL_MIN_SIZE", "100"))
 POOL_TARGET_SIZE = int(os.environ.get("POOL_TARGET_SIZE", "160"))

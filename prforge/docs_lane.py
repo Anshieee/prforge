@@ -26,13 +26,14 @@ PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+\.(?:py|js|ts|tsx|go|rs|sh|json|toml|ya
 
 
 class Defect:
-    def __init__(self, kind, path, line, token, evidence, severity=1):
+    def __init__(self, kind, path, line, token, evidence, severity=1, line_text=""):
         self.kind = kind
         self.path = path
         self.line = line
         self.token = token
         self.evidence = evidence
         self.severity = severity
+        self.line_text = line_text
 
     def as_dict(self):
         return {"kind": self.kind, "path": self.path, "line": self.line,
@@ -165,14 +166,16 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
                     continue
                 if check_links and not url_ok(clean, opener=opener) and not url_ok(clean, opener=opener):
                     defects.append(Defect("dead_link", rel, i, clean,
-                                          f"{clean} does not resolve", severity=3))
+                                          f"{clean} does not resolve", severity=3,
+                                          line_text=line))
             external = bool(EXTERNAL_TOOL_RE.search(line))
             for flag in FLAG_RE.findall(line):
                 if external or flag in UNIVERSAL_FLAGS:
                     continue
                 if flag not in code:
                     defects.append(Defect("missing_flag", rel, i, flag,
-                                          f"{flag} is documented but does not appear in the code", severity=2))
+                                          f"{flag} is documented but does not appear in the code",
+                                          severity=2, line_text=line))
             for token in PATH_RE.findall(line):
                 tok = token.lstrip("./")
                 if tok in tree:
@@ -182,10 +185,25 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
                 if "/" not in tok and not tok.endswith(CODE_SUFFIXES):
                     continue
                 defects.append(Defect("missing_path", rel, i, tok,
-                                      f"{tok} is referenced but does not exist in the repository", severity=2))
+                                      f"{tok} is referenced but does not exist in the repository",
+                                      severity=2, line_text=line))
     # best first: a dead link is the most obviously wrong thing in a README
     defects.sort(key=lambda d: (-d.severity, d.path, d.line))
     return defects
+
+
+def _plain(text):
+    text = URL_RE.sub(" ", text or "")
+    text = re.sub(r"[`*_\[\]()<>|#]", " ", text)
+    return " ".join(text.split())
+
+
+def sentence_survives(old_line, text, min_words=4):
+    """The words of the old line (without links) are still there, in order."""
+    needle = _plain(old_line)
+    if len([w for w in needle.split() if len(w) > 2]) < min_words:
+        return False
+    return needle in _plain(text)
 
 
 def verify_fix(root, defect, opener=None):
@@ -201,10 +219,15 @@ def verify_fix(root, defect, opener=None):
         if defect.token in text:
             return False, f"the dead URL {defect.token} is still in {defect.path}"
         new_urls = [u for u in URL_RE.findall(text) if u not in (defect.token,)]
-        if not new_urls:
-            return False, "no link replaced the dead one"
-        ok = any(url_ok(u.rstrip(".,;:"), opener=opener) for u in new_urls[:5])
-        return (True, "the replacement link resolves") if ok else (False, "no replacement link resolves")
+        if new_urls:
+            ok = any(url_ok(u.rstrip(".,;:"), opener=opener) for u in new_urls[:5])
+            if ok:
+                return True, "the replacement link resolves"
+        # removing a link that is dead is a fix too, but only if the sentence it
+        # lived in is still there and readable: deleting the line is not a fix
+        if sentence_survives(defect.line_text, text):
+            return True, "the dead link was removed and the sentence kept"
+        return False, "no replacement link resolves and the sentence is gone"
     if defect.kind == "missing_flag":
         if defect.token in text:
             if defect.token in code_text(root):

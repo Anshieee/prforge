@@ -1,7 +1,9 @@
 """The daily loop: pick repos, pick issues, fix, verify, open one PR per repo."""
 import datetime as dt
+import json
 import os
 import random
+import threading
 import time
 
 from . import config, db, docs_lane, fixgen, gitutil, issues as issue_mod, policy, pool, publish, verify
@@ -30,12 +32,9 @@ def _note_test_failure(conn, full_name, reason):
     every day at several minutes a go."""
     row = conn.execute("SELECT test_failures FROM repos WHERE full_name=?", (full_name,)).fetchone()
     count = (row["test_failures"] if row else 0) + 1
-    if count >= 2:
-        conn.execute("UPDATE repos SET test_failures=?, status='paused', drop_reason=? WHERE full_name=?",
-                     (count, f"tests_unrunnable:{reason[:60]}", full_name))
-        db.event(conn, "repo_paused", f"tests unrunnable twice: {reason[:120]}", full_name)
-    else:
-        conn.execute("UPDATE repos SET test_failures=? WHERE full_name=?", (count, full_name))
+    # not a reason to shrink anything: the repo keeps its place, it is simply
+    # tried after the ones whose suites have worked before
+    conn.execute("UPDATE repos SET test_failures=? WHERE full_name=?", (count, full_name))
     conn.commit()
 
 
@@ -53,6 +52,9 @@ def _dir_size(path):
                 pass
     return total
 
+
+RETRY_NUDGE = ("\n\nYour previous reply did not contain a unified diff. Reply with one "
+               "```diff block only: a/ and b/ paths, @@ hunk header, then the changed lines.")
 
 DOCS_SYSTEM = """You are fixing one documentation defect in a real repository.
 
@@ -91,16 +93,25 @@ def _try_docs(conn, run_id, repo_row, gh, model, dry_run, log):
         if dry_run:
             return "dropped", ("docs", f"dry_run: {defect.kind} in {defect.path}:{defect.line}")
 
+        prompt = docs_lane.prompt_for(defect, root)
         reply = model.chat([{"role": "system", "content": DOCS_SYSTEM},
-                            {"role": "user", "content": docs_lane.prompt_for(defect, root)}], max_tokens=2000)
+                            {"role": "user", "content": prompt}], max_tokens=2000)
         patch, err = fixgen.parse_diff(reply)
         if not patch:
+            # one more ask, with the failure named: models drift off the format
+            reply = model.chat([{"role": "system", "content": DOCS_SYSTEM},
+                                {"role": "user", "content": prompt + RETRY_NUDGE}], max_tokens=2000)
+            patch, err = fixgen.parse_diff(reply)
+        if not patch:
             return "dropped", ("docs", err or "no_diff")
-        ok, info = fixgen.check_diff(patch)
+        ok, info = fixgen.check_diff(patch, allow_deletions=True)
         if not ok:
             return "dropped", ("docs", f"diff_rejected:{info}")
-        touched = info.get("files") if isinstance(info, dict) else None
-        if not touched or len(touched) != 1 or touched[0] != defect.path:
+        try:
+            touched = json.loads(info).get("files") if isinstance(info, str) else (info or {}).get("files")
+        except ValueError:
+            touched = None
+        if not touched or len(set(touched)) != 1 or touched[0] != defect.path:
             return "dropped", ("docs", f"docs_fix_touched_wrong_files:{touched}")
         if (info.get("added", 0) + info.get("removed", 0)) > 12:
             return "dropped", ("docs", f"docs_fix_too_large:{info.get('added', 0) + info.get('removed', 0)}")
@@ -265,42 +276,67 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
         # repos that can actually yield a PR first, then by pool score
         # a repo that can yield a PR first, then smaller clones before bigger ones:
         # a suite that runs in a minute is what makes five a day possible
-        # lane two first: a docs defect needs no suite, so it is what can scale
+        # lane two first: a docs defect needs no suite, so it is what can scale.
+        # Repos whose suite has failed before go last, never out.
         repos.sort(key=lambda r: (0 if (r.get("lane") or "code") == "docs" else 1,
+                                  0 if (r.get("test_failures") or 0) == 0 else 1,
                                   0 if (r["size_kb"] or 0) < 40000 else 1, -r["score"]))
         opened = dropped = 0
         log(f"daily run {run_id}: target={target} pool={len(repos)} already_used_today={len(used_today)}")
 
-        for repo_row in repos:
-            if opened >= target or time.time() > deadline:
-                break
-            name = repo_row["full_name"]
-            if name in used_today or not pool.cooldown_ok(repo_row):
-                continue
-            attempt_started = time.time()
-            if (repo_row.get("lane") or "code") == "docs":
-                outcome, (stage, payload) = _try_docs(conn, run_id, repo_row, gh, model, dry_run, log)
-            else:
-                outcome, (stage, payload) = _try_repo(conn, run_id, repo_row, gh, model, dry_run, log)
-            if outcome == "opened":
-                _attempt(conn, run_id, name, payload.get("issue_number"), "opened", "opened", "pr_opened",
-                         model=config.MODEL_ID, branch=payload["branch"],
-                         pr_number=payload["pr_number"], pr_url=payload["pr_url"],
-                         test_summary=payload.get("test_summary"),
-                         duration_s=round(time.time() - attempt_started, 1))
-                used_today.add(name)
-                opened += 1
-                log(f"opened {opened}/{target}: {name} -> {payload['pr_url']}")
-            elif outcome == "blocked":
-                _attempt(conn, run_id, name, None, stage, "error", payload)
-                conn.execute("UPDATE runs SET status='blocked', note=? WHERE id=?",
-                             (f"model unavailable: {payload}", run_id))
-                log(f"BLOCKED mid-run: {payload}")
-                break
-            else:
-                _attempt(conn, run_id, name, None, stage, "dropped", payload,
-                         duration_s=round(time.time() - attempt_started, 1))
-                dropped += 1
+        queue = [r for r in repos
+                 if r["full_name"] not in used_today and pool.cooldown_ok(r)]
+        state = {"opened": 0, "dropped": 0, "stop": False}
+        lock = threading.Lock()
+
+        def worker(slot):
+            while True:
+                with lock:
+                    if state["stop"] or state["opened"] >= target or time.time() > deadline or not queue:
+                        return
+                    repo_row = queue.pop(0)
+                name = repo_row["full_name"]
+                attempt_started = time.time()
+                payload = {}
+                try:
+                    with db.connect(db_path) as wconn:
+                        if (repo_row.get("lane") or "code") == "docs":
+                            outcome, (stage, payload) = _try_docs(wconn, run_id, repo_row, gh, model, dry_run, log)
+                        else:
+                            outcome, (stage, payload) = _try_repo(wconn, run_id, repo_row, gh, model, dry_run, log)
+                        if outcome == "opened":
+                            _attempt(wconn, run_id, name, payload.get("issue_number"), "opened", "opened",
+                                     "pr_opened", model=config.MODEL_ID, branch=payload["branch"],
+                                     pr_number=payload["pr_number"], pr_url=payload["pr_url"],
+                                     test_summary=payload.get("test_summary"),
+                                     duration_s=round(time.time() - attempt_started, 1))
+                        elif outcome == "blocked":
+                            _attempt(wconn, run_id, name, None, stage, "error", payload)
+                            wconn.execute("UPDATE runs SET status='blocked', note=? WHERE id=?",
+                                          (f"model unavailable: {payload}", run_id))
+                        else:
+                            _attempt(wconn, run_id, name, None, stage, "dropped", payload,
+                                     duration_s=round(time.time() - attempt_started, 1))
+                except Exception as exc:  # noqa: BLE001
+                    outcome, payload = "dropped", f"{type(exc).__name__}: {exc}"[:200]
+                with lock:
+                    if outcome == "opened":
+                        state["opened"] += 1
+                        used_today.add(name)
+                        log(f"opened {state['opened']}/{target}: {name} -> {payload['pr_url']}")
+                    elif outcome == "blocked":
+                        state["stop"] = True
+                        log(f"BLOCKED mid-run: {payload}")
+                    else:
+                        state["dropped"] += 1
+
+        threads = [threading.Thread(target=worker, args=(i,), daemon=True)
+                   for i in range(min(config.MAX_WORKERS, max(1, len(queue))))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        opened, dropped = state["opened"], state["dropped"]
 
         if rollout != "full" and opened:
             db.kv_set(conn, "staged_batch", f"run {run_id}: {opened} PRs")

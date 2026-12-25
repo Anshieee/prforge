@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from prforge import fixgen
@@ -62,6 +63,32 @@ class FixgenTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "no_additions")
 
+    def test_deletion_only_allowed_for_docs_lane(self):
+        # a dead link or a flag that no longer exists is fixed by deleting it
+        patch = ("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n"
+                 "@@ -1,2 +1 @@\n-See https://dead.test/page for details.\n Thanks.\n")
+        ok, info = fixgen.check_diff(patch, allow_deletions=True)
+        self.assertTrue(ok, info)
+        self.assertEqual(json.loads(info)["files"], ["README.md"])
+        self.assertEqual(json.loads(info)["added"], 0)
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_empty_diff_is_still_rejected_for_docs_lane(self):
+        patch = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n same\n"
+        ok, reason = fixgen.check_diff(patch, allow_deletions=True)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "no_additions")
+
+
+class BareHunkTests(unittest.TestCase):
+    """Models often emit a ---/+++ hunk without the diff --git header."""
+
+    def test_bare_hunk_is_accepted_and_normalized(self):
+        reply = "```diff\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n```"
+        patch, err = fixgen.parse_diff(reply)
+        self.assertIsNone(err)
+        self.assertTrue(patch.startswith("diff --git a/README.md b/README.md"))
+
+    def test_reply_with_no_hunk_still_fails(self):
+        patch, err = fixgen.parse_diff("```diff\njust some text\n```")
+        self.assertIsNone(patch)
+        self.assertEqual(err, "diff_missing_header")

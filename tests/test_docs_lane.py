@@ -111,6 +111,21 @@ class VerifyFixTests(unittest.TestCase):
         ok, why = docs_lane.verify_fix(str(self.root), d, opener=FakeOpener())
         self.assertTrue(ok, why)
 
+    def test_dead_link_removed_with_sentence_kept_passes(self):
+        # deleting a dead link and keeping the sentence readable is a fix
+        _write(self.root / "README.md", "The upstream project page is gone for now.\n")
+        d = docs_lane.Defect("dead_link", "README.md", 1, "https://dead.test/page", "dead",
+                             line_text="The upstream project page https://dead.test/page is gone for now.")
+        ok, why = docs_lane.verify_fix(str(self.root), d, opener=FakeOpener())
+        self.assertTrue(ok, why)
+
+    def test_dead_link_removed_by_deleting_the_line_fails(self):
+        _write(self.root / "README.md", "Unrelated.\n")
+        d = docs_lane.Defect("dead_link", "README.md", 1, "https://dead.test/page", "dead",
+                             line_text="The upstream project page https://dead.test/page is gone for now.")
+        ok, why = docs_lane.verify_fix(str(self.root), d, opener=FakeOpener())
+        self.assertFalse(ok)
+
     def test_replacement_that_is_also_dead_fails(self):
         _write(self.root / "README.md", "See https://dead.test/other\n")
         d = docs_lane.Defect("dead_link", "README.md", 1, "https://dead.test/page", "dead")
