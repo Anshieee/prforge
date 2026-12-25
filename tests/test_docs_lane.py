@@ -193,6 +193,26 @@ class FalsePositiveTests(unittest.TestCase):
         defects = docs_lane.find_defects(str(self.root), check_links=False)
         self.assertEqual([d.kind for d in defects], ["missing_flag"])
 
+    def test_flag_on_a_line_about_another_tool_is_ignored(self):
+        # acestep is not a command this repo ships, so --add is not its flag
+        _write(self.root / "README.md", "Run `acestep --add song.mp3` to add a track.\n")
+        self.assertEqual(docs_lane.find_defects(str(self.root), check_links=False), [])
+
+    def test_no_known_command_means_no_flag_defects(self):
+        with tempfile.TemporaryDirectory() as d2:
+            _write(Path(d2) / "README.md", "Run `whatever --frobnicate` to start.\n")
+            _write(Path(d2) / "pkg" / "mod.py", "x = 1\n")
+            self.assertEqual(docs_lane.find_defects(d2, check_links=False), [])
+
+    def test_cli_name_from_pyproject_scripts(self):
+        with tempfile.TemporaryDirectory() as d3:
+            _write(Path(d3) / "README.md", "Run `mytool --frobnicate` to start.\n")
+            _write(Path(d3) / "pyproject.toml",
+                   '[project]\nname = "x"\n[project.scripts]\nmytool = "x.cli:main"\n')
+            _write(Path(d3) / "x" / "cli.py", "x = 1\n")
+            kinds = [d.kind for d in docs_lane.find_defects(d3, check_links=False)]
+            self.assertEqual(kinds, ["missing_flag"])
+
     def test_badge_urls_are_not_checked(self):
         _write(self.root / "README.md", "![build](https://img.shields.io/badge/x-y-red)\n")
         self.assertEqual(docs_lane.find_defects(str(self.root), opener=FakeOpener()), [])

@@ -110,6 +110,16 @@ def normalize(patch):
     return f"diff --git a/{old} b/{new}\n" + patch, None
 
 
+def report(info):
+    """check_diff's second value is a JSON string; callers want a dict."""
+    if isinstance(info, dict):
+        return info
+    try:
+        return json.loads(info or "{}")
+    except ValueError:
+        return {}
+
+
 def check_diff(patch, allow_deletions=False):
     """Refuse patches that touch things a small fix must not touch.
 

@@ -107,14 +107,12 @@ def _try_docs(conn, run_id, repo_row, gh, model, dry_run, log):
         ok, info = fixgen.check_diff(patch, allow_deletions=True)
         if not ok:
             return "dropped", ("docs", f"diff_rejected:{info}")
-        try:
-            touched = json.loads(info).get("files") if isinstance(info, str) else (info or {}).get("files")
-        except ValueError:
-            touched = None
-        if not touched or len(set(touched)) != 1 or touched[0] != defect.path:
+        rep = fixgen.report(info)
+        touched = rep.get("files") or []
+        if len(set(touched)) != 1 or touched[0] != defect.path:
             return "dropped", ("docs", f"docs_fix_touched_wrong_files:{touched}")
-        if (info.get("added", 0) + info.get("removed", 0)) > 12:
-            return "dropped", ("docs", f"docs_fix_too_large:{info.get('added', 0) + info.get('removed', 0)}")
+        if (rep.get("added", 0) + rep.get("removed", 0)) > 12:
+            return "dropped", ("docs", f"docs_fix_too_large:{rep.get('added', 0) + rep.get('removed', 0)}")
         applied, err = gitutil.apply_patch(root, patch)
         if not applied:
             return "dropped", ("docs", f"apply_failed:{err[:160]}")

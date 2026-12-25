@@ -63,6 +63,15 @@ class FixgenTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "no_additions")
 
+    def test_report_reads_the_diff_summary(self):
+        ok, info = fixgen.check_diff(GOOD.split("```diff\n")[1].split("```")[0])
+        self.assertTrue(ok)
+        rep = fixgen.report(info)
+        self.assertIsInstance(rep, dict)
+        self.assertIn("files", rep)
+        self.assertEqual(fixgen.report({"files": ["a"]}), {"files": ["a"]})
+        self.assertEqual(fixgen.report("not json"), {})
+
     def test_deletion_only_allowed_for_docs_lane(self):
         # a dead link or a flag that no longer exists is fixed by deleting it
         patch = ("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n"

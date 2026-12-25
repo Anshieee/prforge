@@ -12,6 +12,7 @@ machine without a dictionary that knows this project's vocabulary, and a
 confident wrong "typo fix" is exactly the failure mode this system exists to
 avoid.
 """
+import json
 import os
 import re
 import urllib.error
@@ -124,6 +125,59 @@ def code_text(root, limit_bytes=4_000_000):
     return "\n".join(chunks)
 
 
+def cli_names(root):
+    """Names of the commands this project actually ships.
+
+    A flag is only evidence of a docs defect when the line it sits on invokes
+    one of these. Without that scoping, any line mentioning --add or --name
+    looks like a documented flag of the project, which is how a wrong PR gets
+    written. No names found means no flag defects at all: fail closed.
+    """
+    names = set()
+    for rel in ("setup.py", "setup.cfg", "pyproject.toml"):
+        text = read(os.path.join(root, rel))
+        if not text:
+            continue
+        for m in re.finditer(r"console_scripts", text):
+            for line in text[m.end():m.end() + 2000].splitlines()[:40]:
+                mm = re.match(r"\s*['\"]?([A-Za-z0-9_.-]{3,})['\"]?\s*=", line)
+                if mm:
+                    names.add(mm.group(1))
+        for m in re.finditer(r"^\s*([A-Za-z0-9_.-]{3,})\s*=\s*['\"][A-Za-z0-9_.]+:", text, re.M):
+            names.add(m.group(1))
+    cargo = read(os.path.join(root, "Cargo.toml"))
+    for m in re.finditer(r"\[\[bin\]\](.*?)(?=\n\[|\Z)", cargo, re.S):
+        nm = re.search(r"name\s*=\s*\"([^\"]+)\"", m.group(1))
+        if nm:
+            names.add(nm.group(1))
+    pkg = read(os.path.join(root, "package.json"))
+    try:
+        data = json.loads(pkg) if pkg else {}
+    except ValueError:
+        data = {}
+    if isinstance(data, dict):
+        b = data.get("bin")
+        if isinstance(b, str) and data.get("name"):
+            names.add(str(data["name"]))
+        elif isinstance(b, dict):
+            names.update(b.keys())
+        if data.get("name"):
+            names.add(str(data["name"]))
+    # a top-level package directory is what people type for `python -m pkg`
+    try:
+        for entry in os.listdir(root):
+            if entry in ("tests", "test", "docs", "doc", "scripts", "src", "examples"):
+                continue
+            if entry.endswith(".py") and entry not in ("setup.py", "conftest.py", "__init__.py"):
+                names.add(entry[:-3])
+            if os.path.isdir(os.path.join(root, entry)) and os.path.exists(
+                    os.path.join(root, entry, "__init__.py")):
+                names.add(entry)
+    except OSError:
+        pass
+    return {n for n in names if n and len(n) > 2 and not n.startswith(".")}
+
+
 def url_ok(url, timeout=6, opener=None):
     """True if the URL resolves to something that is not a 4xx/5xx."""
     opener = opener or urllib.request.urlopen
@@ -150,12 +204,16 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
         for n in names:
             tree.add(os.path.relpath(os.path.join(cur, n), root))
     code = code_text(root)
+    names = cli_names(root)
 
     checked = 0
+    found_dead = False
     for rel in files:
         text = read(os.path.join(root, rel))
         if not text:
             continue
+        if found_dead:
+            break
         for i, line in enumerate(text.splitlines(), 1):
             for url in URL_RE.findall(line):
                 if checked >= max_links:
@@ -168,9 +226,12 @@ def find_defects(root, check_links=True, max_links=20, opener=None):
                     defects.append(Defect("dead_link", rel, i, clean,
                                           f"{clean} does not resolve", severity=3,
                                           line_text=line))
+                    found_dead = True
+                    break
             external = bool(EXTERNAL_TOOL_RE.search(line))
+            own_cli = any(re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", line) for n in names)
             for flag in FLAG_RE.findall(line):
-                if external or flag in UNIVERSAL_FLAGS:
+                if external or not own_cli or flag in UNIVERSAL_FLAGS:
                     continue
                 if flag not in code:
                     defects.append(Defect("missing_flag", rel, i, flag,
