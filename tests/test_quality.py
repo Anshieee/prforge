@@ -72,6 +72,20 @@ class QualitySplitTests(unittest.TestCase):
             row = conn.execute("SELECT status FROM runs ORDER BY id DESC LIMIT 1").fetchone()
         self.assertEqual(row["status"], "interrupted")
 
+    def test_starting_a_run_marks_the_old_one_interrupted(self):
+        from prforge import daily
+        with db.connect(self.db_path) as conn:
+            conn.execute("INSERT INTO runs (kind, started_at, target, status) VALUES ('daily',?,?,?)",
+                         (db.now(), 10, "running"))
+        daily.run_daily(target=5, gh=mock.Mock(search_issues=lambda *a, **k: []),
+                        model=mock.Mock(available=lambda: (True, "dry_run")),
+                        db_path=self.db_path, dry_run=True, log=lambda *a: None)
+        with db.connect(self.db_path) as conn:
+            rows = list(conn.execute("SELECT status FROM runs ORDER BY id"))
+        self.assertEqual(rows[0]["status"], "interrupted")
+        # the new run finished its (empty) pass, so it is not left running either
+        self.assertNotEqual(rows[-1]["status"], "running")
+
     def test_the_page_carries_the_split(self):
         from prforge import analytics
         self._seed()

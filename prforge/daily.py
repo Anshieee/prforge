@@ -272,6 +272,9 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
 
     ok, reason = (True, "dry_run") if dry_run else model.available()
     with db.connect(db_path) as conn:
+        # a previous daily run still marked running is dead: one run at a time
+        conn.execute("UPDATE runs SET status='interrupted', finished_at=COALESCE(finished_at, ?)"
+                     " WHERE kind='daily' AND status='running'", (db.now(),))
         cur = conn.execute("INSERT INTO runs (kind, started_at, target, status, note) VALUES (?,?,?,?,?)",
                            ("daily", db.now(), target, "running", ""))
         run_id = cur.lastrowid
