@@ -44,6 +44,15 @@ def docs_pr_body(defect, check_evidence, model_id):
     return "\n".join(lines)
 
 
+def _unique(branch, root):
+    """A branch name that cannot collide with an earlier attempt on the fork."""
+    try:
+        sha = gitutil.head_sha(root)[:7]
+    except Exception:
+        sha = "x"
+    return f"{branch}-{sha}"
+
+
 def docs_title(defect):
     if defect.kind == "dead_link":
         return f"docs: fix a dead link in {defect.path}"
@@ -74,12 +83,13 @@ def publish_docs(gh, repo_row, defect, patch, check_evidence, workdir, model_id=
     branch = f"prforge/docs-{slug}"
     fork = ensure_fork(gh, full_name)
     root = os.path.join(workdir, "repo")
-    gitutil.clone(full_name, root)
+    gitutil.clone(full_name, root, depth=1)
+    branch = _unique(branch, root)
     gitutil.create_branch(root, branch)
     ok, err = gitutil.apply_patch(root, patch)
     if not ok:
         raise gitutil.GitError(f"patch did not apply at publish time: {err}")
-    sha = gitutil.commit(root, f"docs: {defect.evidence[:120]}\n")
+    sha = gitutil.commit(root, f"docs: {defect.evidence[:120]}\n", paths=[defect.path])
     gitutil.push(root, f"https://github.com/{fork}.git", branch)
     pr = gh.create_pull(full_name, head=f"{gh.login}:{branch}",
                         base=repo_row.get("default_branch") or "main",
@@ -94,13 +104,15 @@ def publish(gh, repo_row, issue, patch, patch_info, test_summary, workdir, model
     branch = branch_name(issue["number"], issue["title"])
     fork = ensure_fork(gh, full_name)
     root = os.path.join(workdir, "repo")
-    gitutil.clone(full_name, root)
+    gitutil.clone(full_name, root, depth=1)
+    branch = _unique(branch, root)
     gitutil.create_branch(root, branch)
     ok, err = gitutil.apply_patch(root, patch)
     if not ok:
         raise gitutil.GitError(f"patch did not apply at publish time: {err}")
     message = f"{issue['title'].strip()}\n\nFixes #{issue['number']}\n"
-    sha = gitutil.commit(root, message)
+    files = (patch_info or {}).get("diff", {}).get("files") or None
+    sha = gitutil.commit(root, message, paths=files)
     gitutil.push(root, f"https://github.com/{fork}.git", branch)
     body = pr_body(issue, patch_info, test_summary, model_id or config.MODEL_ID)
     pr = gh.create_pull(full_name, head=f"{gh.login}:{branch}",

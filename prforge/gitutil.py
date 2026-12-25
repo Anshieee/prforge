@@ -61,8 +61,11 @@ def create_branch(root, branch, base="HEAD"):
     git(["checkout", "-B", branch, base], cwd=root)
 
 
-def commit(root, message, name=None, email=None):
-    git(["add", "-A"], cwd=root)
+def commit(root, message, name=None, email=None, paths=None):
+    if paths:
+        git(["add", "--"] + list(paths), cwd=root)
+    else:
+        git(["add", "-A"], cwd=root)
     git(["-c", f"user.name={name or config.GITHUB_LOGIN}",
          "-c", f"user.email={email or config.GITHUB_LOGIN + '@users.noreply.github.com'}",
          "commit", "-m", message], cwd=root)
