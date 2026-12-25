@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS repos (
   outside_merged INTEGER DEFAULT 0,
   total_merged INTEGER DEFAULT 0,
   outside_rate REAL DEFAULT 0,
+  outside_authors INTEGER DEFAULT 0,
+  top_author_share REAL DEFAULT 0,
+  first_timers INTEGER DEFAULT 0,
   open_good_issues INTEGER DEFAULT 0,
   ai_policy TEXT DEFAULT 'unknown',      -- ok | ban | unknown
   needs_permission INTEGER DEFAULT 0,    -- rules require claiming/approval first
@@ -128,10 +131,29 @@ def connect(path=None):
         conn.close()
 
 
+MIGRATIONS = {
+    "repos": {
+        "outside_authors": "INTEGER DEFAULT 0",
+        "top_author_share": "REAL DEFAULT 0",
+        "first_timers": "INTEGER DEFAULT 0",
+    },
+}
+
+
+def migrate(conn):
+    """Add columns that newer code expects on an older database."""
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in cols.items():
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+
 def init(path=None):
     config.ensure_dirs()
     with connect(path) as c:
         c.executescript(SCHEMA)
+        migrate(c)
 
 
 def event(conn, kind, detail="", repo=""):

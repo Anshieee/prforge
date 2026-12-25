@@ -61,10 +61,14 @@ def _aggregate(items):
         name = repo_url.split("/repos/", 1)[1]
         if is_bot(it):
             continue
-        row = agg.setdefault(name, {"outside": 0, "total": 0})
+        row = agg.setdefault(name, {"outside": 0, "total": 0, "authors": {}, "first_timers": 0})
         row["total"] += 1
         if it.get("author_association") in OUTSIDE_ASSOC:
             row["outside"] += 1
+            login = (it.get("user") or {}).get("login", "")
+            row["authors"][login] = row["authors"].get(login, 0) + 1
+            if it.get("author_association") == "FIRST_TIME_CONTRIBUTOR":
+                row["first_timers"] += 1
     return agg
 
 
@@ -116,9 +120,39 @@ def verify_health(gh, full_name, days=30, sleep=2.1, log=print):
     except GitHubError:
         return {"outside": 0, "total": 0}
     humans = [it for it in items if not is_bot(it)]
-    outside = sum(1 for it in humans if it.get("author_association") in OUTSIDE_ASSOC)
+    authors = {}
+    first = 0
+    for it in humans:
+        if it.get("author_association") in OUTSIDE_ASSOC:
+            login = (it.get("user") or {}).get("login", "")
+            authors[login] = authors.get(login, 0) + 1
+            if it.get("author_association") == "FIRST_TIME_CONTRIBUTOR":
+                first += 1
     gh._sleep(sleep)
-    return {"outside": outside, "total": len(humans)}
+    return {"outside": sum(authors.values()), "total": len(humans),
+            "authors": authors, "first_timers": first}
+
+
+def diversity(counts):
+    """Distinct outside authors, and how much one person dominates the merges."""
+    authors = counts.get("authors") or {}
+    n = len(authors)
+    top = max(authors.values()) if authors else 0
+    share = top / counts["outside"] if counts.get("outside") else 1.0
+    return n, share, counts.get("first_timers", 0)
+
+
+def admits_newcomers(counts, min_authors=6, max_top_share=0.5):
+    """A repo is open to strangers if many different people land PRs there, or a
+    few do and at least one of them was a first-time contributor.
+
+    Three named people doing 98 of 100 merges is a small team using PRs, not
+    evidence that a stranger's patch will be reviewed.
+    """
+    n, share, first = diversity(counts)
+    if counts.get("outside", 0) < 3 or share > max_top_share:
+        return False
+    return n >= min_authors or (n >= 3 and first >= 1)
 
 
 def _score(outside, total, good_issues, has_ci, stars):
@@ -184,6 +218,12 @@ def assess(gh, full_name, counts):
             if "pull_request" not in i and not i.get("assignees")
             and any((l.get("name") or "").lower() in GOOD_LABEL_SET for l in i.get("labels", []))]
     outside, total = counts["outside"], counts["total"]
+    n_authors, top_share, first_timers = diversity(counts)
+    if outside < 2:
+        return {"full_name": full_name, "status": "dropped", "drop_reason": f"too_few_outside_merges:{outside}"}
+    if not admits_newcomers(counts):
+        return {"full_name": full_name, "status": "dropped",
+                "drop_reason": f"narrow_outside_set:{n_authors}authors/{top_share:.0%}top"}
     return {
         "full_name": full_name,
         "language": language,
@@ -192,6 +232,9 @@ def assess(gh, full_name, counts):
         "outside_merged": outside,
         "total_merged": total,
         "outside_rate": round(outside / total, 3) if total else 0.0,
+        "outside_authors": n_authors,
+        "top_author_share": round(top_share, 2),
+        "first_timers": first_timers,
         "open_good_issues": len(good),
         "ai_policy": pol.ai,
         "needs_permission": 1 if pol.needs_permission else 0,

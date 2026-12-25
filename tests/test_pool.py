@@ -56,8 +56,33 @@ class HealthTests(unittest.TestCase):
             {"author_association": "MEMBER", "user": {"login": "staff", "type": "User"}},
         ])
         counts = pool.verify_health(gh, "a/b", sleep=0)
-        self.assertEqual(counts, {"outside": 1, "total": 2})
+        self.assertEqual(counts["outside"], 1)
+        self.assertEqual(counts["total"], 2)
+        self.assertEqual(list(counts["authors"]), ["human"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiversityTests(unittest.TestCase):
+    def test_small_team_with_no_members_is_not_an_open_door(self):
+        counts = {"outside": 98, "total": 100,
+                  "authors": {"a": 45, "b": 33, "c": 16}, "first_timers": 0}
+        self.assertFalse(pool.admits_newcomers(counts))
+
+    def test_broad_contributor_base_is_an_open_door(self):
+        counts = {"outside": 20, "total": 25,
+                  "authors": {"a": 4, "b": 3, "c": 3, "d": 2, "e": 2, "f": 1}, "first_timers": 5}
+        self.assertTrue(pool.admits_newcomers(counts))
+
+    def test_few_authors_but_a_first_timer_is_an_open_door(self):
+        counts = {"outside": 8, "total": 10, "authors": {"a": 3, "b": 3, "c": 2}, "first_timers": 2}
+        self.assertTrue(pool.admits_newcomers(counts))
+
+    def test_one_person_dominating_is_rejected(self):
+        counts = {"outside": 10, "total": 12, "authors": {"a": 9, "b": 1, "c": 0}, "first_timers": 0}
+        n, share, _ = pool.diversity(counts)
+        self.assertEqual(n, 3)
+        self.assertGreater(share, 0.6)
+        self.assertFalse(pool.admits_newcomers(counts))
