@@ -354,7 +354,14 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
                             _attempt(wconn, run_id, name, None, stage, "dropped", payload,
                                      duration_s=round(time.time() - attempt_started, 1))
                 except Exception as exc:  # noqa: BLE001
-                    outcome, payload = "dropped", f"{type(exc).__name__}: {exc}"[:200]
+                    msg = f"{type(exc).__name__}: {exc}"
+                    if "Resource not accessible by personal access token" in msg or (
+                            "HTTP 403" in msg and "/pulls" in msg):
+                        # the token cannot open or read PRs on this repo at all:
+                        # that is a credential wall, not this candidate's fault
+                        outcome, payload = "blocked", ("token", msg[:200])
+                    else:
+                        outcome, payload = "dropped", msg[:200]
                 with lock:
                     if outcome == "opened":
                         state["opened"] += 1
