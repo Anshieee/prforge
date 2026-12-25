@@ -143,7 +143,9 @@ def run_monitor(log=print, gh=None, model=None, db_path=None, fix=True):
                  now, stuck, full_name, number))
             if stuck >= 7:
                 results["stuck"] += 1
-            needs_work = (rstate == "changes_requested") or not green
+            # pending CI is not a reason to touch the branch: only a finished
+            # failing check, or a reviewer asking for a change, is
+            needs_work = (rstate == "changes_requested") or bool(failing)
             if needs_work and fix and row["fix_rounds"] < MAX_FIX_ROUNDS:
                 ok, note = auto_fix(gh, model, row, comments, ci_note, log=log)
                 if ok:
