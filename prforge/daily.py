@@ -324,6 +324,13 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
                             f"{config.MIN_FREE_BYTES / 1024 ** 3:.0f} GB floor; not starting another candidate")
                         return
                     repo_row = queue.pop(0)
+                    # a big clone can be most of a gigabyte: skip one that would
+                    # take us through the floor rather than stopping the whole run
+                    need = (repo_row.get("size_kb") or 0) * 1024 * 2
+                    if free is not None and need and free - need < config.MIN_FREE_BYTES:
+                        log(f"skip {repo_row['full_name']}: {need / 1024 ** 3:.2f} GB clone, "
+                            f"{free / 1024 ** 3:.2f} GB free")
+                        continue
                 name = repo_row["full_name"]
                 attempt_started = time.time()
                 payload = {}
