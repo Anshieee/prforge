@@ -122,3 +122,17 @@ class VerifiableTests(unittest.TestCase):
         ok, why = verify.verifiable_from_listing(self._entries(["pyproject.toml", "src", "README.md"]))
         self.assertFalse(ok)
         self.assertEqual(why, "no_tests_dir_at_root")
+
+class WorkdirEnvTests(unittest.TestCase):
+    def test_tmp_and_pip_cache_live_inside_the_candidate_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = verify._env({"kind": "python"}, d)
+            self.assertTrue(env["TMPDIR"].startswith(d), env["TMPDIR"])
+            self.assertTrue(os.path.isdir(env["TMPDIR"]))
+            self.assertEqual(env["PIP_CACHE_DIR"], env["TMPDIR"])
+            self.assertEqual(env["TMP"], env["TMPDIR"])
+            self.assertEqual(env["PIP_NO_CACHE_DIR"], "1")
+
+    def test_no_workdir_still_runs(self):
+        env = verify._env({"kind": "python"})
+        self.assertEqual(env["CI"], "1")

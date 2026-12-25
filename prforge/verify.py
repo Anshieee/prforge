@@ -186,7 +186,14 @@ def _venv_python(root, workdir):
     py = os.path.join(venv, "bin", "python")
     if not os.path.exists(py):
         os.makedirs(venv, exist_ok=True)
-        code, out = _run([sys.executable, "-m", "venv", venv], os.path.dirname(venv), dict(os.environ), 180)
+        venv_env = dict(os.environ)
+        tmp = os.path.join(os.path.dirname(venv), "tmp")
+        try:
+            os.makedirs(tmp, exist_ok=True)
+            venv_env["TMPDIR"] = venv_env["TMP"] = venv_env["TEMP"] = tmp
+        except OSError:
+            pass
+        code, out = _run([sys.executable, "-m", "venv", venv], os.path.dirname(venv), venv_env, 180)
         if code != 0:
             return None, out
     return py, ""
@@ -214,7 +221,18 @@ def _env(spec, workdir=""):
     env["CI"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PIP_NO_INPUT"] = "1"
-    env["PIP_NO_CACHE_DIR"] = "1"   # no pip cache on the disk: the venv is thrown away anyway
+    # every byte a setup writes stays inside the candidate's own directory, so the
+    # cleanup that removes the clone removes it too: pip's unpack trees in /tmp
+    # were gigabytes that outlived the attempt that made them
+    if workdir:
+        tmp = os.path.join(workdir, "tmp")
+        try:
+            os.makedirs(tmp, exist_ok=True)
+        except OSError:
+            tmp = workdir
+        for key in ("TMPDIR", "TMP", "TEMP", "PIP_CACHE_DIR", "XDG_CACHE_HOME"):
+            env[key] = tmp
+        env["PIP_NO_CACHE_DIR"] = "1"
     prefixes = []
     if spec.get("path_prefix"):
         prefixes.append(spec["path_prefix"])
