@@ -85,3 +85,23 @@ class DailyLoopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StagedRolloutTests(DailyLoopTests):
+    def test_first_run_is_capped_to_the_first_batch(self):
+        daily.run_daily(target=50, gh=FakeGH(), model=FakeModel(ok=True),
+                        db_path=self.db_path, log=lambda *a: None)
+        with db.connect(self.db_path) as conn:
+            run = conn.execute("SELECT target, note FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+            self.assertEqual(db.kv_get(conn, "rollout", "staged"), "staged")
+        self.assertEqual(run["target"], config.FIRST_BATCH_SIZE)
+        self.assertIn("staged", run["note"])
+
+    def test_promotion_allows_the_full_target(self):
+        with db.connect(self.db_path) as conn:
+            db.kv_set(conn, "rollout", "full")
+        daily.run_daily(target=50, gh=FakeGH(), model=FakeModel(ok=True),
+                        db_path=self.db_path, log=lambda *a: None)
+        with db.connect(self.db_path) as conn:
+            run = conn.execute("SELECT target FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(run["target"], 50)

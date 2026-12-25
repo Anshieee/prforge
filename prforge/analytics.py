@@ -130,6 +130,13 @@ def render(conn, today=None):
     parts.append(_card(s["merged_total"], "merged all time", "good" if s["merged_total"] else ""))
     parts.append("</div>")
 
+    rollout = db.kv_get(conn, "rollout", "staged")
+    if rollout != "full":
+        staged = db.kv_get(conn, "staged_batch") or "none yet"
+        parts.append(f"<h2>rollout</h2><div class='note warn'>staged: the daily target is capped at "
+                     f"{config.FIRST_BATCH_SIZE} until the first batch is reviewed and promoted "
+                     f"(prforge.cli promote). staged batch: {html.escape(staged)}</div>")
+
     if s["last_run"] and s["last_run"]["status"] == "blocked":
         parts.append(f"<h2>blocked</h2><div class='note bad'>last daily run {html.escape(s['last_run']['started_at'][:16])}"
                      f" did not open PRs: {html.escape((s['last_run']['note'] or '')[:300])}</div>")

@@ -54,6 +54,27 @@ def cmd_digest(args):
     print(f"wrote {path}")
 
 
+def cmd_promote(args):
+    """Allow the full daily target. Only after the staged batch has been reviewed."""
+    db.init()
+    with db.connect() as conn:
+        staged = db.kv_get(conn, "staged_batch")
+        opened = conn.execute("SELECT count(*) FROM prs").fetchone()[0]
+        db.kv_set(conn, "rollout", "full")
+        db.event(conn, "rollout_promoted", f"staged={staged or 'none'} total_prs={opened}")
+    print(json.dumps({"rollout": "full", "staged_batch": staged, "prs_total": opened,
+                      "target": config.DAILY_TARGET}, indent=2))
+
+
+def cmd_rollout(args):
+    db.init()
+    with db.connect() as conn:
+        print(json.dumps({"rollout": db.kv_get(conn, "rollout", "staged"),
+                          "first_batch_size": config.FIRST_BATCH_SIZE,
+                          "staged_batch": db.kv_get(conn, "staged_batch"),
+                          "target": config.DAILY_TARGET}, indent=2))
+
+
 def cmd_doctor(args):
     db.init()
     gh = GitHub()
@@ -127,6 +148,8 @@ def main(argv=None):
     sp.add_argument("--no-notify", action="store_true")
     sp.set_defaults(func=cmd_digest)
 
+    sub.add_parser("promote").set_defaults(func=cmd_promote)
+    sub.add_parser("rollout").set_defaults(func=cmd_rollout)
     sub.add_parser("doctor").set_defaults(func=cmd_doctor)
     sub.add_parser("status").set_defaults(func=cmd_status)
 

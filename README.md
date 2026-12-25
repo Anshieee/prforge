@@ -53,6 +53,16 @@ removed in a `finally` block the moment the candidate is decided - opened or
 dropped - and any peak over 200 MB is logged. Leftovers from a crashed run are
 cleared at the start of the next run. Nothing is written outside `~/prforge`.
 
+## Staged rollout
+
+The gate has never opened a real PR, so the first unblocked run is capped at
+`FIRST_BATCH_SIZE` (5) regardless of the 50/day target. The batch is recorded
+(`kv.staged_batch`) and surfaced on the page. `python3 -m prforge.cli promote`
+lifts the cap once that batch has been reviewed and the five PRs checked for
+their test evidence, the policy screen holding, and a diff a maintainer would
+accept. `prforge.cli rollout` shows where it stands. This is deliberate: fifty
+bad PRs into fifty inboxes in one morning cannot be undone.
+
 ## Hard constraints
 
 - No PR to a repo whose AI-contribution policy forbids it.

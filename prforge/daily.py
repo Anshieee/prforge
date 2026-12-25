@@ -147,6 +147,14 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
             log(f"BLOCKED: model unavailable -> {reason}")
             return {"run_id": run_id, "status": "blocked", "reason": reason, "opened": 0}
 
+        rollout = db.kv_get(conn, "rollout", "staged")
+        if rollout != "full":
+            staged_cap = min(target, config.FIRST_BATCH_SIZE)
+            log(f"staged rollout: target {target} capped to {staged_cap} until the first batch is reviewed")
+            target = staged_cap
+            conn.execute("UPDATE runs SET target=?, note=? WHERE id=?",
+                         (target, "staged first batch", run_id))
+
         used_today = {r["repo"] for r in conn.execute(
             "SELECT DISTINCT repo FROM attempts WHERE at LIKE ? AND outcome='opened'", (today() + "%",))}
         repos = pool.active_repos(conn)
@@ -183,6 +191,11 @@ def run_daily(target=None, dry_run=False, budget_minutes=480, log=print, gh=None
                          duration_s=round(time.time() - attempt_started, 1))
                 dropped += 1
 
+        if rollout != "full" and opened:
+            db.kv_set(conn, "staged_batch", f"run {run_id}: {opened} PRs")
+            db.event(conn, "staged_batch_ready",
+                     f"run {run_id} opened {opened}; review before promoting to {config.DAILY_TARGET}")
+            log(f"STAGED: {opened} PRs opened for review; promotion is `prforge.cli promote`")
         status = "ok" if opened >= target else ("partial" if opened else "empty")
         conn.execute("UPDATE runs SET finished_at=?, opened=?, dropped=?, status=? WHERE id=?",
                      (db.now(), opened, dropped, status, run_id))
