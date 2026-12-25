@@ -42,6 +42,13 @@ def cmd_monitor(args):
 
 def cmd_analytics(args):
     db.init()
+    if not getattr(args, "no_probe", False):
+        model = Model()
+        ok, reason = model.available()
+        with db.connect() as conn:
+            db.kv_set(conn, "model_ok", "1" if ok else "0")
+            db.kv_set(conn, "model_reason", reason)
+            db.kv_set(conn, "model_checked_at", db.now())
     with db.connect() as conn:
         path = analytics.write(conn)
     print(f"wrote {path}")
@@ -141,7 +148,9 @@ def main(argv=None):
     sp.add_argument("--no-fix", action="store_true")
     sp.set_defaults(func=cmd_monitor)
 
-    sub.add_parser("analytics").set_defaults(func=cmd_analytics)
+    sp = sub.add_parser("analytics")
+    sp.add_argument("--no-probe", action="store_true", help="do not call the model, just rebuild the page")
+    sp.set_defaults(func=cmd_analytics)
 
     sp = sub.add_parser("digest")
     sp.add_argument("--weeks-back", type=int, default=0)

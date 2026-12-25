@@ -57,3 +57,23 @@ class PolicyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RuleFileScopeTests(unittest.TestCase):
+    """README prose about the project's own AI is not a contribution rule."""
+
+    def test_readme_ai_prose_does_not_block(self):
+        text = ("Our app uses AI to summarise pull requests and issues you follow. "
+                "Built with a large language model.\n")
+        p = policy.analyze({"README.md": text})
+        self.assertEqual(p.ai, "ok")
+
+    def test_unclear_rule_in_contributing_still_blocks(self):
+        text = "We have a policy about AI-assisted pull requests. Contributions are welcome.\n"
+        p = policy.analyze({"CONTRIBUTING.md": text})
+        self.assertEqual(p.ai, "unknown")
+
+    def test_ban_in_readme_still_counts(self):
+        text = "AI-generated pull requests will be closed. Do not submit them.\n"
+        p = policy.analyze({"README.md": text})
+        self.assertEqual(p.ai, "ban")

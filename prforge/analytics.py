@@ -82,10 +82,51 @@ def collect(conn, today=None):
     s["prs_7d"] = _q(conn, "SELECT substr(created_at,1,10) d, count(*) c FROM prs"
                           " GROUP BY d ORDER BY d DESC LIMIT 14")
     s["last_daily"] = db.kv_get(conn, "last_daily_run")
+    s["model_ok"] = db.kv_get(conn, "model_ok")
+    s["model_reason"] = db.kv_get(conn, "model_reason")
+    s["model_checked_at"] = db.kv_get(conn, "model_checked_at")
+    s["pool_refresh_started"] = db.kv_get(conn, "pool_refresh_started")
+    s["rollout"] = db.kv_get(conn, "rollout", "staged")
+    s["staged_batch"] = db.kv_get(conn, "staged_batch")
     s["pool_last_refresh"] = db.kv_get(conn, "pool_last_refresh")
     s["target"] = config.DAILY_TARGET
     s["model"] = {"id": config.MODEL_ID, "base": config.MODEL_BASE_URL}
+    s["state"] = state_line(s)
     return s
+
+
+DAILY_AT = "03:00 IST"
+
+
+def state_line(s):
+    """One sentence a person can read: what is happening and why."""
+    run = s.get("last_run")
+    refreshing = bool(s.get("pool_refresh_started")) and (
+        not s.get("pool_last_refresh") or s["pool_refresh_started"] > s["pool_last_refresh"])
+    bits = []
+    if run and run.get("status") == "blocked":
+        bits.append(("bad", f"Blocked - the last daily run did not open anything: {run.get('note') or 'no reason recorded'}"))
+    elif not run:
+        bits.append(("warn", f"No daily run yet. The daily job runs at {DAILY_AT}; "
+                             f"nothing has been attempted, so nothing has been opened."))
+    elif run.get("opened"):
+        bits.append(("good", f"Last run opened {run['opened']} PRs at {(run.get('started_at') or '')[:16]}."))
+    else:
+        bits.append(("warn", f"Last run at {(run.get('started_at') or '')[:16]} opened nothing "
+                             f"(status {run.get('status')})."))
+    if s.get("model_ok") == "0":
+        bits.append(("bad", f"Model calls are failing: {s.get('model_reason') or 'reason not recorded'} "
+                            f"(checked {(s.get('model_checked_at') or '')[:16]})."))
+    if refreshing:
+        bits.append(("warn", f"The pool is refreshing right now - started {(s.get('pool_refresh_started') or '')[:16]}. "
+                             f"Counts will move when it finishes."))
+    elif s.get("pool_last_refresh"):
+        bits.append(("", f"Pool last completed {(s['pool_last_refresh'])[:16]} with {s['pool_active']} active repos."))
+    if s.get("rollout") != "full":
+        bits.append(("warn", f"Staged rollout: the daily target is capped at {config.FIRST_BATCH_SIZE} "
+                             f"until the first batch is reviewed and promoted. Staged batch: "
+                             f"{s.get('staged_batch') or 'none yet'}."))
+    return bits
 
 
 def _card(value, label, cls=""):
@@ -134,16 +175,9 @@ def render(conn, today=None):
     parts.append(_card(s["merged_total"], "merged all time", "good" if s["merged_total"] else ""))
     parts.append("</div>")
 
-    rollout = db.kv_get(conn, "rollout", "staged")
-    if rollout != "full":
-        staged = db.kv_get(conn, "staged_batch") or "none yet"
-        parts.append(f"<h2>rollout</h2><div class='note warn'>staged: the daily target is capped at "
-                     f"{config.FIRST_BATCH_SIZE} until the first batch is reviewed and promoted "
-                     f"(prforge.cli promote). staged batch: {html.escape(staged)}</div>")
-
-    if s["last_run"] and s["last_run"]["status"] == "blocked":
-        parts.append(f"<h2>blocked</h2><div class='note bad'>last daily run {html.escape(s['last_run']['started_at'][:16])}"
-                     f" did not open PRs: {html.escape((s['last_run']['note'] or '')[:300])}</div>")
+    parts.append("<h2>state</h2>")
+    for cls, text in s["state"]:
+        parts.append(f"<div class='note {cls}'>&#9679; {html.escape(text)}</div>")
 
     parts.append("<h2>today's PRs</h2>")
     rows = []

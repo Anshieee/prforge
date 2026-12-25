@@ -55,6 +55,11 @@ PERMISSION_PATTERNS = [
 
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?\n])\s+")
 
+# A contribution rule lives in a rule file. README prose about the project's own
+# AI features is not a rule, so an unclear mention there must not block a repo.
+RULE_FILE = re.compile(r"(^|/)(CONTRIBUTING|AI_POLICY|AGENTS|CODE_OF_CONDUCT|"
+                       r"PULL_REQUEST_TEMPLATE|GOVERNANCE)", re.I)
+
 
 @dataclass
 class Policy:
@@ -106,7 +111,7 @@ def analyze(texts):
             if policy.ai != "ban":
                 policy.ai = "ok"
             policy.reasons.append(f"{path}: AI disclosure required -> {s[:160]}")
-        else:
+        elif RULE_FILE.search(path):
             if policy.ai == "unknown":
                 policy.reasons.append(f"{path}: AI mentioned, rule unclear -> {s[:160]}")
     if ai_sentences and policy.ai == "unknown":

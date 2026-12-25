@@ -268,14 +268,19 @@ def refresh(gh, days=30, limit=None, workers=8, log=print, budget=260):
     budget: how many per-repo health searches the second source may spend.
     """
     config.ensure_dirs()
+    with db.connect() as conn:
+        db.kv_set(conn, "pool_refresh_started", db.now())
     agg = merged_prs_windowed(gh, days=days, windows=3, log=log)
     log(f"discovery: {len(agg)} repos with merged PRs in the last {days} days")
 
     with db.connect() as conn:
         known = {r["full_name"]: dict(r) for r in conn.execute("SELECT * FROM repos")}
         # only policy/structure drops are permanent; transient errors get another look
+        # not permanent: transient errors, and drops that were only about our own
+        # environment (a language whose toolchain was missing at the time)
         blocked = {r["full_name"] for r in conn.execute(
-            "SELECT full_name FROM repos WHERE status='dropped' AND drop_reason NOT LIKE 'error:%'")}
+            "SELECT full_name FROM repos WHERE status='dropped'"
+            " AND drop_reason NOT LIKE 'error:%' AND drop_reason NOT LIKE 'language:%'")}
 
     already_open = set()
     try:

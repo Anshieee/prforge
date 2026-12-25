@@ -63,3 +63,45 @@ class PoolMathTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StateLineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "s.db"
+        db.init(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_no_run_says_so_in_words(self):
+        with db.connect(self.path) as conn:
+            page, stats = analytics.render(conn)
+        text = " ".join(t for _c, t in stats["state"])
+        self.assertIn("No daily run yet", text)
+        self.assertIn("03:00 IST", text)
+
+    def test_blocked_run_shows_the_reason(self):
+        with db.connect(self.path) as conn:
+            conn.execute("INSERT INTO runs (kind, started_at, target, status, note) VALUES"
+                         " ('daily', ?, 5, 'blocked', 'model unavailable: HTTP 403 subscription ended')",
+                         (db.now(),))
+            page, stats = analytics.render(conn)
+        text = " ".join(t for _c, t in stats["state"])
+        self.assertIn("Blocked", text)
+        self.assertIn("subscription ended", text)
+        self.assertIn("Blocked", page)
+
+    def test_refreshing_pool_is_announced(self):
+        with db.connect(self.path) as conn:
+            db.kv_set(conn, "pool_refresh_started", "2099-01-01T00:00:00+0000")
+            db.kv_set(conn, "pool_last_refresh", "2026-01-01T00:00:00+0000")
+            page, stats = analytics.render(conn)
+        text = " ".join(t for _c, t in stats["state"])
+        self.assertIn("refreshing", text)
+
+    def test_staged_rollout_is_stated(self):
+        with db.connect(self.path) as conn:
+            page, stats = analytics.render(conn)
+        text = " ".join(t for _c, t in stats["state"])
+        self.assertIn("Staged rollout", text)
