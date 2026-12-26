@@ -55,6 +55,9 @@ BASELINE_TIMEOUT = int(os.environ.get("BASELINE_TIMEOUT", "300"))
 # a candidate clone plus its venv peaks around 150 MB; below this much free space
 # the run stops starting new candidates instead of filling the disk
 MIN_FREE_BYTES = int(float(os.environ.get("PRFORGE_MIN_FREE_GB", "3")) * 1024 ** 3)
+# a candidate suite may not take the box with it: address space per command
+MAX_TEST_MEMORY_BYTES = int(float(os.environ.get("PRFORGE_TEST_MEMORY_GB", "4")) * 1024 ** 3)
+MAX_TEST_CPU_SECONDS = int(os.environ.get("PRFORGE_TEST_CPU_SECONDS", "900"))
 CLONE_TIMEOUT = int(os.environ.get("CLONE_TIMEOUT", "600"))
 
 WEB_HOST = os.environ.get("WEB_HOST", "100.100.89.90")

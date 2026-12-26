@@ -1,10 +1,12 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from prforge import gitutil, verify
+from prforge import config, gitutil, verify
 
 
 def _write(path, text):
@@ -136,3 +138,19 @@ class WorkdirEnvTests(unittest.TestCase):
     def test_no_workdir_still_runs(self):
         env = verify._env({"kind": "python"})
         self.assertEqual(env["CI"], "1")
+
+
+class MemoryCapTests(unittest.TestCase):
+    """A candidate's command may not take the machine's memory with it."""
+
+    def test_a_command_that_eats_memory_is_stopped(self):
+        with mock.patch.object(config, "MAX_TEST_MEMORY_BYTES", 256 * 1024 * 1024):
+            code, out = verify._run(
+                [sys.executable, "-c", "b = bytearray(2 * 1024 ** 3)"], None, dict(os.environ), 60)
+        self.assertNotEqual(code, 0)
+        self.assertIn("memory", out.lower())
+
+    def test_a_normal_command_still_runs(self):
+        code, out = verify._run([sys.executable, "-c", "print('ok')"], None, dict(os.environ), 60)
+        self.assertEqual(code, 0)
+        self.assertIn("ok", out)

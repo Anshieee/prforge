@@ -171,10 +171,38 @@ def detect(root):
     return None
 
 
-def _run(cmd, cwd, env, timeout):
+def _limits():
+    """Kernel-enforced ceiling for a candidate's own commands.
+
+    A suite that needs more than this is skipped, never allowed to grow until the
+    machine's memory is gone. RLIMIT_AS is address space, which is what a runaway
+    compiler or interpreter eats.
+    """
+    def apply():
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_AS,
+                               (config.MAX_TEST_MEMORY_BYTES, config.MAX_TEST_MEMORY_BYTES))
+        except Exception:
+            pass
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_CPU,
+                               (config.MAX_TEST_CPU_SECONDS, config.MAX_TEST_CPU_SECONDS + 30))
+        except Exception:
+            pass
+    return apply
+
+
+def _run(cmd, cwd, env, timeout, limits=True):
     try:
-        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
-        return p.returncode, (p.stdout or "") + (p.stderr or "")
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout,
+                           preexec_fn=_limits() if limits else None)
+        out = (p.stdout or "") + (p.stderr or "")
+        if p.returncode != 0 and ("MemoryError" in out or "Cannot allocate memory" in out
+                                  or "out of memory" in out.lower()):
+            return 137, "memory_cap: the command hit the per-command memory ceiling\n" + out
+        return p.returncode, out
     except subprocess.TimeoutExpired:
         return 124, "timeout"
     except FileNotFoundError as e:
